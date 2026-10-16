@@ -32,6 +32,9 @@ pub enum ModeEvent {
 
 const CLAUDE_VISIBLE: Mode = Mode::Claude(ClaudeBox::Visible);
 
+/// Claude's startup prompts, like folder trust, fire no hooks, so keys go to Claude until it reports a session start.
+const CLAUDE_STARTING: Mode = Mode::Claude(ClaudeBox::Hidden(HideReason::Claude));
+
 impl Mode {
     pub fn next(self, event: &ModeEvent) -> Mode {
         use ClaudeSignal::*;
@@ -39,7 +42,7 @@ impl Mode {
         match (self, event) {
             (_, ModeEvent::Signal(Signal::Prompt)) => Mode::Shell { box_on: true },
             (Mode::Claude(_), ModeEvent::Signal(Signal::Exec(_))) => self,
-            (_, ModeEvent::Signal(Signal::Exec(word))) if is_claude(word) => CLAUDE_VISIBLE,
+            (_, ModeEvent::Signal(Signal::Exec(word))) if is_claude(word) => CLAUDE_STARTING,
             (_, ModeEvent::Signal(Signal::Exec(_))) => Mode::Running,
             (Mode::Running, ModeEvent::Signal(Signal::Claude(SessionStart))) => CLAUDE_VISIBLE,
             (
@@ -49,7 +52,7 @@ impl Mode {
             (
                 Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)),
                 ModeEvent::Signal(Signal::Claude(
-                    PromptSubmit | ToolDone | Stop | StopFailure | Idle,
+                    SessionStart | PromptSubmit | ToolDone | Stop | StopFailure | Idle,
                 ))
                 | ModeEvent::EscWhileHidden,
             ) => CLAUDE_VISIBLE,
@@ -99,11 +102,10 @@ mod tests {
     }
 
     #[test]
-    fn exec_claude_enters_claude_mode() {
-        assert_eq!(
-            SHELL_ON.next(&sig(Signal::Exec("/opt/bin/claude".into()))),
-            VISIBLE
-        );
+    fn exec_claude_enters_claude_mode_hidden_until_session_start() {
+        let started = SHELL_ON.next(&sig(Signal::Exec("/opt/bin/claude".into())));
+        assert_eq!(started, HIDDEN_CLAUDE);
+        assert_eq!(started.next(&claude(ClaudeSignal::SessionStart)), VISIBLE);
     }
 
     #[test]

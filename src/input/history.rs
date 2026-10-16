@@ -1,4 +1,9 @@
+use std::path::Path;
+
+use serde_json::Value;
+
 const META: u8 = 0x83;
+const PASTE_MARKER: &str = "[Pasted text #";
 
 pub fn parse_zsh_history(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(&unmetafy(bytes)).into_owned();
@@ -43,6 +48,47 @@ fn strip_timestamp(entry: &str) -> &str {
         Some((_, command)) if entry.starts_with(": ") => command,
         _ => entry,
     }
+}
+
+pub fn parse_claude_history(text: &str, project: &Path) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry["project"].as_str().map(Path::new) != Some(project) {
+            continue;
+        }
+        let Some(display) = entry["display"].as_str() else {
+            continue;
+        };
+        let prompt = expand_pastes(display, &entry["pastedContents"]);
+        if entries.last() != Some(&prompt) {
+            entries.push(prompt);
+        }
+    }
+    entries
+}
+
+/// Claude Code stores long pastes as "[Pasted text #N +M lines]" with the text in pastedContents.
+fn expand_pastes(display: &str, pasted: &Value) -> String {
+    let mut out = String::new();
+    let mut rest = display;
+    while let Some(start) = rest.find(PASTE_MARKER) {
+        let after = &rest[start + PASTE_MARKER.len()..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let id: String = after.chars().take_while(char::is_ascii_digit).collect();
+        out.push_str(&rest[..start]);
+        match pasted[id.as_str()]["content"].as_str() {
+            Some(content) => out.push_str(content),
+            None => out.push_str(&rest[start..start + PASTE_MARKER.len() + end + 1]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub struct History {
@@ -157,5 +203,67 @@ mod tests {
         history.push("a".into());
         assert_eq!(history.older(""), Some("a"));
         assert_eq!(history.older("a"), None);
+    }
+
+    const PROJECT: &str = "/Users/me/proj";
+
+    fn line(project: &str, display: &str, pasted: &str) -> String {
+        let pasted: serde_json::Value = serde_json::from_str(pasted).unwrap();
+        serde_json::json!({
+            "display": display,
+            "pastedContents": pasted,
+            "project": project,
+            "sessionId": "s",
+            "timestamp": 1,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn claude_history_filters_by_project() {
+        let text = format!(
+            "{}\n{}\n",
+            line(PROJECT, "fix the bug", "{}"),
+            line("/other", "elsewhere", "{}")
+        );
+        assert_eq!(
+            parse_claude_history(&text, Path::new(PROJECT)),
+            vec!["fix the bug"]
+        );
+    }
+
+    #[test]
+    fn claude_history_expands_pasted_text() {
+        let text = line(
+            PROJECT,
+            "see:\n[Pasted text #1 +3 lines]",
+            r#"{"1":{"id":1,"type":"text","content":"a\nb\nc\nd"}}"#,
+        );
+        assert_eq!(
+            parse_claude_history(&text, Path::new(PROJECT)),
+            vec!["see:\na\nb\nc\nd"]
+        );
+    }
+
+    #[test]
+    fn claude_history_keeps_placeholder_without_content() {
+        let text = line(
+            PROJECT,
+            "[Pasted text #1 +3 lines]",
+            r#"{"1":{"id":1,"type":"text","contentHash":"x"}}"#,
+        );
+        assert_eq!(
+            parse_claude_history(&text, Path::new(PROJECT)),
+            vec!["[Pasted text #1 +3 lines]"]
+        );
+    }
+
+    #[test]
+    fn claude_history_skips_malformed_lines() {
+        let text = format!(
+            "not json\n{}\n{{\"display\":1}}\n",
+            line(PROJECT, "ok", "{}")
+        );
+        assert_eq!(parse_claude_history(&text, Path::new(PROJECT)), vec!["ok"]);
     }
 }

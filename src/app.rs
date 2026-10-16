@@ -7,7 +7,7 @@ use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
 use crate::input::highlight::{layout_job, load_names, tokenize};
-use crate::input::history::{History, parse_zsh_history};
+use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Input, Route, route};
@@ -15,7 +15,7 @@ use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
-use crate::terminal::keys::encode_paste;
+use crate::terminal::keys::{claude_submit, encode_paste};
 use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::Signal;
 
@@ -34,6 +34,8 @@ pub struct App {
     input: InputBox,
     mode: Mode,
     shell_history: History,
+    claude_history: History,
+    claude_history_file: PathBuf,
     recalled: Option<String>,
     names: HashSet<String>,
     cwd: PathBuf,
@@ -74,6 +76,8 @@ impl App {
             input: InputBox::new(),
             mode: Mode::Starting,
             shell_history: History::new(shell_history),
+            claude_history: History::new(Vec::new()),
+            claude_history_file: home.join(".claude/history.jsonl"),
             recalled: None,
             names: HashSet::new(),
             cwd: home,
@@ -110,7 +114,7 @@ impl App {
             .as_deref()
             .is_some_and(|recalled| recalled != self.input.text())
         {
-            self.shell_history.reset();
+            self.history_mut().reset();
             self.recalled = None;
         }
         let term_mode = *self.session.emulator().term.mode();
@@ -182,33 +186,50 @@ impl App {
     }
 
     fn submit(&mut self, ctx: &egui::Context) {
-        if !matches!(self.mode, Mode::Shell { .. }) {
-            return;
-        }
         let text = self.input.take();
-        match submit_bytes(&self.paths, &text) {
-            Ok(bytes) => {
-                self.write_input(bytes);
-                self.shell_history.push(text);
-                self.recalled = None;
+        let bytes = if let Mode::Claude(_) = self.mode {
+            claude_submit(&text)
+        } else {
+            match submit_bytes(&self.paths, &text) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    self.input.set_text(ctx, text);
+                    return;
+                }
             }
-            Err(_) => self.input.set_text(ctx, text),
-        }
+        };
+        self.write_input(bytes);
+        self.history_mut().push(text);
+        self.recalled = None;
     }
 
     fn recall(&mut self, ctx: &egui::Context, older: bool) {
-        if !matches!(self.mode, Mode::Shell { .. }) {
-            return;
-        }
+        let current = self.input.text().to_owned();
+        let history = self.history_mut();
         let entry = if older {
-            self.shell_history.older(self.input.text())
+            history.older(&current)
         } else {
-            self.shell_history.newer()
+            history.newer()
         };
         if let Some(entry) = entry.map(str::to_owned) {
             self.input.set_text(ctx, entry.clone());
             self.recalled = Some(entry);
         }
+    }
+
+    fn history_mut(&mut self) -> &mut History {
+        match self.mode {
+            Mode::Claude(_) => &mut self.claude_history,
+            _ => &mut self.shell_history,
+        }
+    }
+
+    fn load_claude_history(&mut self) {
+        self.claude_history = History::new(
+            std::fs::read_to_string(&self.claude_history_file)
+                .map(|text| parse_claude_history(&text, &self.cwd))
+                .unwrap_or_default(),
+        );
     }
 
     fn write_input(&mut self, bytes: Vec<u8>) {
@@ -235,7 +256,7 @@ impl App {
         }
         let status = match self.mode {
             Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)) => {
-                "Claude is asking · keys go to Claude"
+                "keys go to Claude · Cmd+I for the input box"
             }
             Mode::Shell { box_on: false } | Mode::Claude(ClaudeBox::Hidden(HideReason::Manual)) => {
                 "input box off · Cmd+I to turn on"
@@ -260,6 +281,7 @@ impl eframe::App for App {
         for event in self.session.events() {
             self.handle_term_event(&ctx, event);
         }
+        let was_claude = matches!(self.mode, Mode::Claude(_));
         for signal in self.session.signals() {
             match &signal {
                 Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
@@ -267,6 +289,9 @@ impl eframe::App for App {
                 _ => {}
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
+        }
+        if !was_claude && matches!(self.mode, Mode::Claude(_)) {
+            self.load_claude_history();
         }
         self.route_input(&ctx);
 
