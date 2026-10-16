@@ -6,3 +6,5 @@ rust-version = "1.95"
 
 [dependencies]
 eframe = "0.37"
+alacritty_terminal = "0.26"
+libc = "0.2"
