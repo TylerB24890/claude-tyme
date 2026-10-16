@@ -1,0 +1,20 @@
+/logs
+*.log
+*.local
+node_modules
+dist
+
+# Editor directories and files
+.vscode/*
+.cursor/*
+.idea
+.DS_Store
+*.sw?
+
+.claude/settings.local.json
+/target
+.claude/scheduled_tasks.lock
+.claude/worktrees/
+.worktrees/
+.superpowers
+docs/superpowers
