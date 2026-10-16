@@ -5,15 +5,15 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
-use crate::fonts::{self, TermFonts};
-use crate::grid_view::GridView;
-use crate::input_box::{BoxKind, InputBox};
-use crate::keys::encode_paste;
-use crate::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
-use crate::palette::Palette;
-use crate::routing::{Input, Route, route};
-use crate::session::{GridSize, Session};
+use crate::input::input_box::{BoxKind, InputBox};
+use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
+use crate::input::routing::{Input, Route, route};
+use crate::render::fonts::{self, TermFonts};
+use crate::render::grid_view::GridView;
+use crate::render::palette::Palette;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
+use crate::terminal::keys::encode_paste;
+use crate::terminal::session::{GridSize, Session};
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1e);
 const STRIP_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x25, 0x25, 0x26);

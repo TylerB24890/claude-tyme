@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::signals::{ClaudeSignal, Signal};
+use crate::terminal::signals::{ClaudeSignal, Signal};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -79,7 +79,7 @@ fn is_claude(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::{ClaudeSignal, Signal};
+    use crate::terminal::signals::{ClaudeSignal, Signal};
 
     const SHELL_ON: Mode = Mode::Shell { box_on: true };
     const VISIBLE: Mode = Mode::Claude(ClaudeBox::Visible);

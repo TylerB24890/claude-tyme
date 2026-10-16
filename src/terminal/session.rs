@@ -14,7 +14,7 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::Processor;
 
-use crate::signals::{Signal, SignalScanner};
+use crate::terminal::signals::{Signal, SignalScanner};
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 

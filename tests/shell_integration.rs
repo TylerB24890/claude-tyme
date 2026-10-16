@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use tyme_term::session::{GridSize, Session};
 use tyme_term::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
-use tyme_term::signals::Signal;
+use tyme_term::terminal::session::{GridSize, Session};
+use tyme_term::terminal::signals::Signal;
 
 struct TestShell {
     session: Session,

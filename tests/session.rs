@@ -5,8 +5,8 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::tty::{Options, Shell};
-use tyme_term::session::{GridSize, Session};
-use tyme_term::signals::Signal;
+use tyme_term::terminal::session::{GridSize, Session};
+use tyme_term::terminal::signals::Signal;
 
 fn spawn(program: &str, args: &[&str]) -> Session {
     let options = Options {

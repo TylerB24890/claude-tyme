@@ -7,8 +7,8 @@ use eframe::egui::{
     TextEdit,
 };
 
-use crate::fonts::TermFonts;
-use crate::routing::BoxState;
+use crate::input::routing::BoxState;
+use crate::render::fonts::TermFonts;
 
 pub type Layouter<'a> = &'a mut dyn FnMut(&egui::Ui, &dyn TextBuffer, f32) -> Arc<Galley>;
 

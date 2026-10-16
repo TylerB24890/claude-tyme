@@ -10,11 +10,11 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2,
 };
 
-use crate::fonts::TermFonts;
-use crate::keys::encode_key;
-use crate::mouse::{MouseButton, MouseReport, encode_mouse};
-use crate::palette::Palette;
-use crate::session::{GridSize, Session};
+use crate::render::fonts::TermFonts;
+use crate::render::palette::Palette;
+use crate::terminal::keys::encode_key;
+use crate::terminal::mouse::{MouseButton, MouseReport, encode_mouse};
+use crate::terminal::session::{GridSize, Session};
 
 const SELECTION_BACKGROUND: Color32 = Color32::from_rgb(0x26, 0x4f, 0x78);
 

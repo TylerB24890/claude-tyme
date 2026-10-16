@@ -1,8 +1,8 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Key, Modifiers};
 
-use crate::keys::{encode_key, encode_text};
-use crate::mode::{ClaudeBox, HideReason, Mode};
+use crate::input::mode::{ClaudeBox, HideReason, Mode};
+use crate::terminal::keys::{encode_key, encode_text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
@@ -100,7 +100,7 @@ fn is_cmd_only(mods: &Modifiers) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mode::{ClaudeBox, HideReason, Mode};
+    use crate::input::mode::{ClaudeBox, HideReason, Mode};
     use alacritty_terminal::term::TermMode;
     use eframe::egui::{Key, Modifiers};
 
