@@ -12,6 +12,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "tyme-term",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc)?))),
     )
 }
