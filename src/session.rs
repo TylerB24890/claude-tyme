@@ -14,6 +14,8 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::Processor;
 
+use crate::signals::{Signal, SignalScanner};
+
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,6 +73,7 @@ pub struct Session {
     pty: Pty,
     input: Sender<Vec<u8>>,
     events: Receiver<Event>,
+    signals: Receiver<Signal>,
 }
 
 impl Session {
@@ -90,7 +93,8 @@ impl Session {
 
         let reader = pty.file().try_clone()?;
         let reader_emulator = emulator.clone();
-        thread::spawn(move || read_loop(reader, reader_emulator, event_tx, waker));
+        let (signal_tx, signals) = mpsc::channel();
+        thread::spawn(move || read_loop(reader, reader_emulator, event_tx, signal_tx, waker));
 
         let writer = pty.file().try_clone()?;
         let (input, input_rx) = mpsc::channel();
@@ -101,6 +105,7 @@ impl Session {
             pty,
             input,
             events,
+            signals,
         })
     }
 
@@ -121,6 +126,10 @@ impl Session {
         self.events.try_iter().collect()
     }
 
+    pub fn signals(&self) -> Vec<Signal> {
+        self.signals.try_iter().collect()
+    }
+
     pub fn flush_sync_timeout(&self) -> Option<Instant> {
         let mut emulator = self.emulator.lock();
         let Emulator { term, processor } = &mut *emulator;
@@ -137,8 +146,10 @@ fn read_loop(
     mut file: File,
     emulator: Arc<FairMutex<Emulator>>,
     events: Sender<Event>,
+    signals: Sender<Signal>,
     waker: Waker,
 ) {
+    let mut scanner = SignalScanner::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match file.read(&mut buf) {
@@ -148,6 +159,9 @@ fn read_loop(
                 let Emulator { term, processor } = &mut *emulator;
                 processor.advance(term, &buf[..n]);
                 drop(emulator);
+                for signal in scanner.scan(&buf[..n]) {
+                    let _ = signals.send(signal);
+                }
                 waker();
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,

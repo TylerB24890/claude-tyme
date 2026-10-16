@@ -1,0 +1,153 @@
+use std::path::PathBuf;
+
+use alacritty_terminal::vte::{Parser, Perform};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Signal {
+    Prompt,
+    Cwd(PathBuf),
+    Exec(String),
+    Claude(ClaudeSignal),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClaudeSignal {
+    SessionStart,
+    PromptSubmit,
+    Permission,
+    Ask,
+    ToolDone,
+    Stop,
+    StopFailure,
+    Idle,
+}
+
+impl ClaudeSignal {
+    fn from_name(name: &[u8]) -> Option<ClaudeSignal> {
+        match name {
+            b"session-start" => Some(ClaudeSignal::SessionStart),
+            b"prompt-submit" => Some(ClaudeSignal::PromptSubmit),
+            b"permission" => Some(ClaudeSignal::Permission),
+            b"ask" => Some(ClaudeSignal::Ask),
+            b"tool-done" => Some(ClaudeSignal::ToolDone),
+            b"stop" => Some(ClaudeSignal::Stop),
+            b"stop-failure" => Some(ClaudeSignal::StopFailure),
+            b"idle" => Some(ClaudeSignal::Idle),
+            _ => None,
+        }
+    }
+}
+
+pub struct SignalScanner {
+    parser: Parser,
+    collector: Collector,
+}
+
+#[derive(Default)]
+struct Collector {
+    signals: Vec<Signal>,
+}
+
+impl Perform for Collector {
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        if let Some(signal) = parse_osc(params) {
+            self.signals.push(signal);
+        }
+    }
+}
+
+impl SignalScanner {
+    pub fn new() -> SignalScanner {
+        SignalScanner {
+            parser: Parser::new(),
+            collector: Collector::default(),
+        }
+    }
+
+    pub fn scan(&mut self, bytes: &[u8]) -> Vec<Signal> {
+        self.parser.advance(&mut self.collector, bytes);
+        std::mem::take(&mut self.collector.signals)
+    }
+}
+
+impl Default for SignalScanner {
+    fn default() -> SignalScanner {
+        SignalScanner::new()
+    }
+}
+
+fn parse_osc(params: &[&[u8]]) -> Option<Signal> {
+    match params {
+        [b"133", b"A", ..] => Some(Signal::Prompt),
+        [b"777", b"tyme-term", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
+        [b"777", b"tyme-term", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
+        [b"777", b"tyme-term", b"claude", name, ..] => {
+            ClaudeSignal::from_name(name).map(Signal::Claude)
+        }
+        _ => None,
+    }
+}
+
+fn join(parts: &[&[u8]]) -> String {
+    String::from_utf8_lossy(&parts.join(&b';')).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(bytes: &[u8]) -> Vec<Signal> {
+        SignalScanner::new().scan(bytes)
+    }
+
+    #[test]
+    fn prompt_mark() {
+        assert_eq!(scan(b"\x1b]133;A\x07"), vec![Signal::Prompt]);
+    }
+
+    #[test]
+    fn cwd_with_semicolon() {
+        assert_eq!(
+            scan(b"\x1b]777;tyme-term;cwd;/tmp/a;b\x07"),
+            vec![Signal::Cwd("/tmp/a;b".into())]
+        );
+    }
+
+    #[test]
+    fn exec_word() {
+        assert_eq!(
+            scan(b"\x1b]777;tyme-term;exec;claude\x1b\\"),
+            vec![Signal::Exec("claude".into())]
+        );
+    }
+
+    #[test]
+    fn claude_events() {
+        assert_eq!(
+            scan(b"\x1b]777;tyme-term;claude;permission\x07"),
+            vec![Signal::Claude(ClaudeSignal::Permission)]
+        );
+        assert_eq!(
+            scan(b"\x1b]777;tyme-term;claude;stop-failure\x07"),
+            vec![Signal::Claude(ClaudeSignal::StopFailure)]
+        );
+    }
+
+    #[test]
+    fn ignores_foreign_osc() {
+        assert_eq!(
+            scan(b"\x1b]777;notify;title;body\x07\x1b]0;title\x07\x1b]133;D;0\x07"),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn sequence_split_across_reads() {
+        let mut scanner = SignalScanner::new();
+        assert_eq!(scanner.scan(b"out\x1b]777;tyme-"), vec![]);
+        assert_eq!(
+            scanner.scan(b"term;exec;ls\x07more"),
+            vec![Signal::Exec("ls".into())]
+        );
+    }
+}

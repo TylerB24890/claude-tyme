@@ -6,6 +6,7 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::tty::{Options, Shell};
 use tyme_term::session::{GridSize, Session};
+use tyme_term::signals::Signal;
 
 fn spawn(program: &str, args: &[&str]) -> Session {
     let options = Options {
@@ -69,4 +70,10 @@ fn resize_reaches_child() {
         cell_height: 16,
     });
     wait_until(|| screen_text(&session).contains("30 100"));
+}
+
+#[test]
+fn signals_reach_session() {
+    let session = spawn("/usr/bin/printf", &["\\033]133;A\\007hi"]);
+    wait_until(|| session.signals().contains(&Signal::Prompt));
 }
