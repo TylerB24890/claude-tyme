@@ -7,18 +7,28 @@ use eframe::egui;
 
 use crate::fonts::{self, TermFonts};
 use crate::grid_view::GridView;
-use crate::keys::{encode_key, encode_paste, encode_text};
+use crate::input_box::{BoxKind, InputBox};
+use crate::keys::encode_paste;
+use crate::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::palette::Palette;
+use crate::routing::{Input, Route, route};
 use crate::session::{GridSize, Session};
-use crate::shell_integration::{self, tty_options};
+use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1e);
+const STRIP_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x25, 0x25, 0x26);
+const STATUS_COLOR: egui::Color32 = egui::Color32::from_rgb(0x80, 0x80, 0x80);
 const FONT_SIZE: f32 = 13.0;
+const STRIP_ROWS: f32 = 5.0;
+const STRIP_MARGIN: f32 = 8.0;
 
 pub struct App {
     session: Session,
+    paths: ShellPaths,
     palette: Palette,
     grid: GridView,
+    input: InputBox,
+    mode: Mode,
 }
 
 impl App {
@@ -39,12 +49,19 @@ impl App {
         };
         let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
 
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
+        });
 
         Ok(App {
             session,
+            paths,
             palette: Palette::default(),
             grid: GridView::default(),
+            input: InputBox::new(),
+            mode: Mode::Starting,
         })
     }
 
@@ -72,46 +89,116 @@ impl App {
         }
     }
 
-    fn forward_input(&mut self, ctx: &egui::Context) {
-        let mode = *self.session.emulator().term.mode();
-        let mut writes = Vec::new();
+    fn route_input(&mut self, ctx: &egui::Context) {
+        let term_mode = *self.session.emulator().term.mode();
+        let state = self.input.state(ctx);
         let selection = self.grid.selection_text(&self.session);
+        let mut mode = self.mode;
+        let mut routes = Vec::new();
         let mut copied = None;
+
         ctx.input_mut(|i| {
             i.events.retain(|event| {
-                if matches!(event, egui::Event::Copy) && selection.is_some() {
-                    copied = selection.clone();
-                    return false;
-                }
-                let bytes = match event {
+                let input = match event {
                     egui::Event::Key {
                         key,
                         pressed: true,
                         modifiers,
                         ..
-                    } => encode_key(*key, *modifiers, mode),
-                    egui::Event::Text(text) => Some(encode_text(text)),
-                    egui::Event::Paste(text) => Some(encode_paste(text, mode)),
-                    _ => None,
-                };
-                match bytes {
-                    Some(bytes) => {
-                        writes.push(bytes);
-                        false
+                    } => Input::Key {
+                        key: *key,
+                        mods: *modifiers,
+                    },
+                    egui::Event::Text(text) => Input::Text(text.clone()),
+                    egui::Event::Copy if selection.is_some() => {
+                        copied = selection.clone();
+                        return false;
                     }
-                    None => true,
-                }
+                    egui::Event::Paste(text) if !mode.box_active() => {
+                        routes.push(Route::Pty(encode_paste(text, term_mode)));
+                        return false;
+                    }
+                    _ => return true,
+                };
+
+                let box_was_active = mode.box_active();
+                let routed = route(mode, &input, state, term_mode);
+                mode = match routed {
+                    Route::Toggle => mode.next(&ModeEvent::Toggle),
+                    Route::Handoff(_) => mode.next(&ModeEvent::Handoff),
+                    Route::EscToClaude => mode.next(&ModeEvent::EscWhileHidden),
+                    _ => mode,
+                };
+                let keep = routed == Route::Box || (routed == Route::Ignore && !box_was_active);
+                routes.push(routed);
+                keep
             })
         });
+
+        self.mode = mode;
         if let Some(text) = copied {
             ctx.copy_text(text);
         }
-        if !writes.is_empty() {
-            self.session.emulator().term.scroll_display(Scroll::Bottom);
+        for routed in routes {
+            self.apply(ctx, routed);
         }
-        for bytes in writes {
-            self.session.write(bytes);
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, routed: Route) {
+        match routed {
+            Route::Pty(bytes) | Route::Handoff(bytes) => self.write_input(bytes),
+            Route::EscToClaude => self.write_input(b"\x1b".to_vec()),
+            Route::Submit => self.submit(ctx),
+            Route::ClearBox => {
+                self.input.take();
+            }
+            Route::Box
+            | Route::Toggle
+            | Route::HistoryPrev
+            | Route::HistoryNext
+            | Route::Ignore => {}
         }
+    }
+
+    fn submit(&mut self, ctx: &egui::Context) {
+        if !matches!(self.mode, Mode::Shell { .. }) {
+            return;
+        }
+        let text = self.input.take();
+        match submit_bytes(&self.paths, &text) {
+            Ok(bytes) => self.write_input(bytes),
+            Err(_) => self.input.set_text(ctx, text),
+        }
+    }
+
+    fn write_input(&mut self, bytes: Vec<u8>) {
+        self.session.emulator().term.scroll_display(Scroll::Bottom);
+        self.session.write(bytes);
+    }
+
+    fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
+        if self.mode.box_active() {
+            let kind = match self.mode {
+                Mode::Claude(_) => BoxKind::Claude,
+                _ => BoxKind::Shell,
+            };
+            self.input.show(ui, kind, fonts, None);
+            return;
+        }
+        let status = match self.mode {
+            Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)) => {
+                "Claude is asking · keys go to Claude"
+            }
+            Mode::Shell { box_on: false } | Mode::Claude(ClaudeBox::Hidden(HideReason::Manual)) => {
+                "input box off · Cmd+I to turn on"
+            }
+            _ => "running",
+        };
+        ui.label(
+            egui::RichText::new(status)
+                .font(fonts.regular.clone())
+                .color(STATUS_COLOR),
+        );
     }
 }
 
@@ -121,15 +208,35 @@ impl eframe::App for App {
         for event in self.session.events() {
             self.handle_term_event(&ctx, event);
         }
-        self.forward_input(&ctx);
+        for signal in self.session.signals() {
+            self.mode = self.mode.next(&ModeEvent::Signal(signal));
+        }
+        self.route_input(&ctx);
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
+        egui::Panel::bottom("strip")
+            .resizable(false)
+            .exact_size(STRIP_ROWS * fonts.cell_height + 2.0 * STRIP_MARGIN)
+            .frame(
+                egui::Frame::NONE
+                    .fill(STRIP_BACKGROUND)
+                    .inner_margin(STRIP_MARGIN),
+            )
+            .show(ui, |ui| self.show_strip(ui, &fonts));
+
+        let show_cursor = !self.mode.box_active();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(BACKGROUND))
             .show(ui, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                self.grid
-                    .show(ui, rect, &mut self.session, &self.palette, &fonts, true);
+                self.grid.show(
+                    ui,
+                    rect,
+                    &mut self.session,
+                    &self.palette,
+                    &fonts,
+                    show_cursor,
+                );
             });
     }
 }

@@ -1,6 +1,7 @@
 pub mod app;
 pub mod fonts;
 pub mod grid_view;
+pub mod input_box;
 pub mod keys;
 pub mod mode;
 pub mod mouse;
