@@ -5,6 +5,7 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
+use crate::input::history::{History, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Input, Route, route};
@@ -29,6 +30,8 @@ pub struct App {
     grid: GridView,
     input: InputBox,
     mode: Mode,
+    shell_history: History,
+    recalled: Option<String>,
 }
 
 impl App {
@@ -41,6 +44,9 @@ impl App {
         let paths =
             shell_integration::install(&home.join("Library/Application Support/tyme-term"))?;
         let options = tty_options(&paths, &parent_env);
+        let shell_history = std::fs::read(home.join(".zsh_history"))
+            .map(|bytes| parse_zsh_history(&bytes))
+            .unwrap_or_default();
         let size = GridSize {
             cols: 80,
             rows: 24,
@@ -62,6 +68,8 @@ impl App {
             grid: GridView::default(),
             input: InputBox::new(),
             mode: Mode::Starting,
+            shell_history: History::new(shell_history),
+            recalled: None,
         })
     }
 
@@ -90,6 +98,14 @@ impl App {
     }
 
     fn route_input(&mut self, ctx: &egui::Context) {
+        if self
+            .recalled
+            .as_deref()
+            .is_some_and(|recalled| recalled != self.input.text())
+        {
+            self.shell_history.reset();
+            self.recalled = None;
+        }
         let term_mode = *self.session.emulator().term.mode();
         let state = self.input.state(ctx);
         let selection = self.grid.selection_text(&self.session);
@@ -152,11 +168,9 @@ impl App {
             Route::ClearBox => {
                 self.input.take();
             }
-            Route::Box
-            | Route::Toggle
-            | Route::HistoryPrev
-            | Route::HistoryNext
-            | Route::Ignore => {}
+            Route::HistoryPrev => self.recall(ctx, true),
+            Route::HistoryNext => self.recall(ctx, false),
+            Route::Box | Route::Toggle | Route::Ignore => {}
         }
     }
 
@@ -166,8 +180,27 @@ impl App {
         }
         let text = self.input.take();
         match submit_bytes(&self.paths, &text) {
-            Ok(bytes) => self.write_input(bytes),
+            Ok(bytes) => {
+                self.write_input(bytes);
+                self.shell_history.push(text);
+                self.recalled = None;
+            }
             Err(_) => self.input.set_text(ctx, text),
+        }
+    }
+
+    fn recall(&mut self, ctx: &egui::Context, older: bool) {
+        if !matches!(self.mode, Mode::Shell { .. }) {
+            return;
+        }
+        let entry = if older {
+            self.shell_history.older(self.input.text())
+        } else {
+            self.shell_history.newer()
+        };
+        if let Some(entry) = entry.map(str::to_owned) {
+            self.input.set_text(ctx, entry.clone());
+            self.recalled = Some(entry);
         }
     }
 
