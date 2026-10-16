@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use alacritty_terminal::event::Event;
+use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::tty::{Options, Shell};
 use eframe::egui;
 
@@ -77,8 +78,14 @@ impl App {
     fn forward_input(&mut self, ctx: &egui::Context) {
         let mode = *self.session.emulator().term.mode();
         let mut writes = Vec::new();
+        let selection = self.grid.selection_text(&self.session);
+        let mut copied = None;
         ctx.input_mut(|i| {
             i.events.retain(|event| {
+                if matches!(event, egui::Event::Copy) && selection.is_some() {
+                    copied = selection.clone();
+                    return false;
+                }
                 let bytes = match event {
                     egui::Event::Key {
                         key,
@@ -99,6 +106,12 @@ impl App {
                 }
             })
         });
+        if let Some(text) = copied {
+            ctx.copy_text(text);
+        }
+        if !writes.is_empty() {
+            self.session.emulator().term.scroll_display(Scroll::Bottom);
+        }
         for bytes in writes {
             self.session.write(bytes);
         }

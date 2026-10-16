@@ -1,13 +1,22 @@
 use std::time::Instant;
 
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::point_to_viewport;
+use alacritty_terminal::term::{TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2,
+};
 
 use crate::fonts::TermFonts;
+use crate::keys::encode_key;
+use crate::mouse::{MouseButton, MouseReport, encode_mouse};
 use crate::palette::Palette;
 use crate::session::{GridSize, Session};
+
+const SELECTION_BACKGROUND: Color32 = Color32::from_rgb(0x26, 0x4f, 0x78);
 
 pub fn grid_size(rect: Rect, fonts: &TermFonts) -> GridSize {
     GridSize {
@@ -21,6 +30,15 @@ pub fn grid_size(rect: Rect, fonts: &TermFonts) -> GridSize {
 #[derive(Default)]
 pub struct GridView {
     size: Option<GridSize>,
+    pressed: Option<MouseButton>,
+    motion_cell: Option<(usize, usize)>,
+    scroll_lines: f32,
+}
+
+struct CellHit {
+    col: usize,
+    line: usize,
+    side: Side,
 }
 
 struct Fill {
@@ -46,6 +64,150 @@ impl GridView {
         self.size
     }
 
+    pub fn selection_text(&self, session: &Session) -> Option<String> {
+        session.emulator().term.selection_to_string()
+    }
+
+    fn handle_pointer(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        session: &mut Session,
+        fonts: &TermFonts,
+        size: GridSize,
+    ) {
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let mode = *session.emulator().term.mode();
+        let hit = |pos: Pos2| {
+            let offset = pos - rect.min;
+            let col = (offset.x / fonts.cell_width).max(0.0) as usize;
+            let line = (offset.y / fonts.cell_height).max(0.0) as usize;
+            let side = if offset.x % fonts.cell_width < fonts.cell_width / 2.0 {
+                Side::Left
+            } else {
+                Side::Right
+            };
+            CellHit {
+                col: col.min(size.cols as usize - 1),
+                line: line.min(size.rows as usize - 1),
+                side,
+            }
+        };
+
+        if response.contains_pointer() {
+            self.scroll_lines += ui.input(|i| i.smooth_scroll_delta.y) / fonts.cell_height;
+        }
+        let lines = self.scroll_lines.trunc() as i32;
+        self.scroll_lines -= lines as f32;
+        if lines != 0 {
+            let pointer = response.hover_pos().map(hit);
+            self.scroll(session, mode, lines, pointer);
+        }
+
+        let shift = ui.input(|i| i.modifiers.shift);
+        if mode.intersects(TermMode::MOUSE_MODE) && !shift {
+            self.report_buttons(ui, rect, session, mode, hit);
+        } else {
+            let origin = ui.input(|i| i.pointer.press_origin()).map(hit);
+            let current = response.interact_pointer_pos().map(hit);
+            select(&response, session, origin, current);
+        }
+    }
+
+    fn scroll(
+        &mut self,
+        session: &mut Session,
+        mode: TermMode,
+        lines: i32,
+        pointer: Option<CellHit>,
+    ) {
+        let up = lines > 0;
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let Some(pointer) = pointer else { return };
+            let report = MouseReport {
+                button: if up {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                },
+                pressed: true,
+                motion: false,
+                col: pointer.col,
+                line: pointer.line,
+                mods: Modifiers::NONE,
+            };
+            if let Some(bytes) = encode_mouse(&report, mode) {
+                session.write(bytes.repeat(lines.unsigned_abs() as usize));
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = if up { Key::ArrowUp } else { Key::ArrowDown };
+            if let Some(bytes) = encode_key(key, Modifiers::NONE, mode) {
+                session.write(bytes.repeat(lines.unsigned_abs() as usize));
+            }
+        } else {
+            session.emulator().term.scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    fn report_buttons(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        session: &mut Session,
+        mode: TermMode,
+        hit: impl Fn(Pos2) -> CellHit,
+    ) {
+        let modifiers = ui.input(|i| i.modifiers);
+        for event in ui.input(|i| i.events.clone()) {
+            let report = match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } if rect.contains(pos) || (!pressed && self.pressed.is_some()) => {
+                    let button = match button {
+                        egui::PointerButton::Primary => MouseButton::Left,
+                        egui::PointerButton::Secondary => MouseButton::Right,
+                        egui::PointerButton::Middle => MouseButton::Middle,
+                        _ => continue,
+                    };
+                    self.pressed = pressed.then_some(button);
+                    self.motion_cell = None;
+                    let cell = hit(pos);
+                    MouseReport {
+                        button,
+                        pressed,
+                        motion: false,
+                        col: cell.col,
+                        line: cell.line,
+                        mods: modifiers,
+                    }
+                }
+                egui::Event::PointerMoved(pos) if rect.contains(pos) => {
+                    let Some(button) = self.pressed else { continue };
+                    let cell = hit(pos);
+                    if self.motion_cell == Some((cell.col, cell.line)) {
+                        continue;
+                    }
+                    self.motion_cell = Some((cell.col, cell.line));
+                    MouseReport {
+                        button,
+                        pressed: true,
+                        motion: true,
+                        col: cell.col,
+                        line: cell.line,
+                        mods: modifiers,
+                    }
+                }
+                _ => continue,
+            };
+            if let Some(bytes) = encode_mouse(&report, mode) {
+                session.write(bytes);
+            }
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -64,6 +226,7 @@ impl GridView {
             ui.ctx()
                 .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
+        self.handle_pointer(ui, rect, session, fonts, size);
 
         let painter = ui.painter_at(rect);
         let cell = Vec2::new(fonts.cell_width, fonts.cell_height);
@@ -77,6 +240,7 @@ impl GridView {
         let content = term.renderable_content();
         let overrides = content.colors;
         let default_bg = palette.cell_colors(&Cell::default(), overrides).1;
+        let selection = content.selection;
 
         let mut fills: Vec<Fill> = Vec::new();
         let mut runs: Vec<TextRun> = Vec::new();
@@ -97,7 +261,10 @@ impl GridView {
             } else {
                 1
             };
-            let (fg, bg) = palette.cell_colors(&indexed, overrides);
+            let (fg, mut bg) = palette.cell_colors(&indexed, overrides);
+            if selection.is_some_and(|range| range.contains(indexed.point)) {
+                bg = SELECTION_BACKGROUND;
+            }
 
             if bg != default_bg {
                 match fills.last_mut() {
@@ -222,6 +389,50 @@ impl GridView {
             }
             CursorShape::Hidden => {}
         }
+    }
+}
+
+fn select(
+    response: &egui::Response,
+    session: &mut Session,
+    origin: Option<CellHit>,
+    current: Option<CellHit>,
+) {
+    let mut emulator = session.emulator();
+    let term = &mut emulator.term;
+    let offset = term.grid().display_offset();
+    let to_point = |hit: &CellHit| viewport_to_point(offset, Point::new(hit.line, Column(hit.col)));
+
+    if let Some(hit) = &current {
+        let kind = if response.triple_clicked() {
+            Some(SelectionType::Lines)
+        } else if response.double_clicked() {
+            Some(SelectionType::Semantic)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            term.selection = Some(Selection::new(kind, to_point(hit), hit.side));
+            return;
+        }
+    }
+
+    if response.drag_started()
+        && let Some(hit) = &origin
+    {
+        term.selection = Some(Selection::new(
+            SelectionType::Simple,
+            to_point(hit),
+            hit.side,
+        ));
+    }
+    if response.dragged()
+        && let Some(hit) = &current
+        && let Some(selection) = term.selection.as_mut()
+    {
+        selection.update(to_point(hit), hit.side);
+    } else if response.clicked() {
+        term.selection = None;
     }
 }
 
