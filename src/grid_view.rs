@@ -42,6 +42,10 @@ struct TextRun {
 }
 
 impl GridView {
+    pub fn size(&self) -> Option<GridSize> {
+        self.size
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

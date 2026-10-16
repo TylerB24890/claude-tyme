@@ -7,6 +7,7 @@ use eframe::egui;
 
 use crate::fonts::{self, TermFonts};
 use crate::grid_view::GridView;
+use crate::keys::{encode_key, encode_paste, encode_text};
 use crate::palette::Palette;
 use crate::session::{GridSize, Session};
 
@@ -40,11 +41,67 @@ impl App {
         };
         let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
 
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+
         Ok(App {
             session,
             palette: Palette::default(),
             grid: GridView::default(),
         })
+    }
+
+    fn handle_term_event(&mut self, ctx: &egui::Context, event: Event) {
+        match event {
+            Event::PtyWrite(text) => self.session.write(text.into_bytes()),
+            Event::ColorRequest(index, format) => {
+                let rgb = self
+                    .palette
+                    .rgb(index, self.session.emulator().term.colors());
+                self.session.write(format(rgb).into_bytes());
+            }
+            Event::TextAreaSizeRequest(format) => {
+                if let Some(size) = self.grid.size() {
+                    self.session.write(format(size.into()).into_bytes());
+                }
+            }
+            Event::ClipboardStore(_, text) => ctx.copy_text(text),
+            Event::Title(title) => ctx.send_viewport_cmd(egui::ViewportCommand::Title(title)),
+            Event::ResetTitle => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("tyme-term".into()))
+            }
+            Event::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            _ => {}
+        }
+    }
+
+    fn forward_input(&mut self, ctx: &egui::Context) {
+        let mode = *self.session.emulator().term.mode();
+        let mut writes = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let bytes = match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => encode_key(*key, *modifiers, mode),
+                    egui::Event::Text(text) => Some(encode_text(text)),
+                    egui::Event::Paste(text) => Some(encode_paste(text, mode)),
+                    _ => None,
+                };
+                match bytes {
+                    Some(bytes) => {
+                        writes.push(bytes);
+                        false
+                    }
+                    None => true,
+                }
+            })
+        });
+        for bytes in writes {
+            self.session.write(bytes);
+        }
     }
 }
 
@@ -52,10 +109,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         for event in self.session.events() {
-            if let Event::Exit = event {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            self.handle_term_event(&ctx, event);
         }
+        self.forward_input(&ctx);
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
         egui::CentralPanel::default()
