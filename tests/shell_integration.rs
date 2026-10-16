@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
+use tyme_term::input::highlight::load_names;
 use tyme_term::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
 use tyme_term::terminal::session::{GridSize, Session};
 use tyme_term::terminal::signals::Signal;
@@ -141,4 +142,12 @@ fn submit_replaces_typed_ahead_text() {
     shell.submit("echo clean");
     shell.wait_for_screen("\nclean");
     assert!(!shell.screen().contains("not found"));
+}
+
+#[test]
+fn names_file_lists_builtins_and_commands() {
+    let shell = TestShell::start("names", "");
+    let names = load_names(&shell.paths.session_dir.join("names"));
+    assert!(names.contains("cd"));
+    assert!(names.contains("ls"));
 }

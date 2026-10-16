@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
+use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
@@ -15,6 +17,7 @@ use crate::render::palette::Palette;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::encode_paste;
 use crate::terminal::session::{GridSize, Session};
+use crate::terminal::signals::Signal;
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1e);
 const STRIP_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x25, 0x25, 0x26);
@@ -32,6 +35,8 @@ pub struct App {
     mode: Mode,
     shell_history: History,
     recalled: Option<String>,
+    names: HashSet<String>,
+    cwd: PathBuf,
 }
 
 impl App {
@@ -70,6 +75,8 @@ impl App {
             mode: Mode::Starting,
             shell_history: History::new(shell_history),
             recalled: None,
+            names: HashSet::new(),
+            cwd: home,
         })
     }
 
@@ -211,11 +218,19 @@ impl App {
 
     fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
         if self.mode.box_active() {
-            let kind = match self.mode {
-                Mode::Claude(_) => BoxKind::Claude,
-                _ => BoxKind::Shell,
+            if matches!(self.mode, Mode::Claude(_)) {
+                self.input.show(ui, BoxKind::Claude, fonts, None);
+                return;
+            }
+            let font = fonts.regular.clone();
+            let (names, cwd) = (&self.names, &self.cwd);
+            let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                let text = buffer.as_str();
+                let tokens = tokenize(text, &|word| is_known(names, cwd, word));
+                ui.fonts_mut(|f| f.layout_job(layout_job(text, &tokens, font.clone(), wrap_width)))
             };
-            self.input.show(ui, kind, fonts, None);
+            self.input
+                .show(ui, BoxKind::Shell, fonts, Some(&mut layouter));
             return;
         }
         let status = match self.mode {
@@ -235,6 +250,10 @@ impl App {
     }
 }
 
+fn is_known(names: &HashSet<String>, cwd: &Path, word: &str) -> bool {
+    names.contains(word) || (word.contains('/') && cwd.join(word).exists())
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -242,6 +261,11 @@ impl eframe::App for App {
             self.handle_term_event(&ctx, event);
         }
         for signal in self.session.signals() {
+            match &signal {
+                Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
+                Signal::Cwd(path) => self.cwd = path.clone(),
+                _ => {}
+            }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
         self.route_input(&ctx);
