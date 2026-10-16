@@ -1,9 +1,8 @@
-use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::tty::{Options, Shell};
 use eframe::egui;
 
 use crate::fonts::{self, TermFonts};
@@ -11,6 +10,7 @@ use crate::grid_view::GridView;
 use crate::keys::{encode_key, encode_paste, encode_text};
 use crate::palette::Palette;
 use crate::session::{GridSize, Session};
+use crate::shell_integration::{self, tty_options};
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0x1e, 0x1e, 0x1e);
 const FONT_SIZE: f32 = 13.0;
@@ -26,14 +26,11 @@ impl App {
         fonts::install(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
-        let options = Options {
-            shell: Some(Shell::new("/bin/zsh".into(), vec!["-l".into()])),
-            env: HashMap::from([
-                ("TERM".into(), "xterm-256color".into()),
-                ("COLORTERM".into(), "truecolor".into()),
-            ]),
-            ..Default::default()
-        };
+        let parent_env = std::env::vars().collect();
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let paths =
+            shell_integration::install(&home.join("Library/Application Support/tyme-term"))?;
+        let options = tty_options(&paths, &parent_env);
         let size = GridSize {
             cols: 80,
             rows: 24,

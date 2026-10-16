@@ -5,4 +5,5 @@ pub mod keys;
 pub mod mouse;
 pub mod palette;
 pub mod session;
+pub mod shell_integration;
 pub mod signals;

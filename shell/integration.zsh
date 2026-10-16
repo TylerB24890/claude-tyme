@@ -1,0 +1,23 @@
+_tyme_term_precmd() {
+  bindkey -M emacs '^[[9999~' _tyme_term_submit
+  bindkey -M viins '^[[9999~' _tyme_term_submit
+  bindkey -M vicmd '^[[9999~' _tyme_term_submit
+  printf '\e]777;tyme-term;cwd;%s\a' "${PWD//[[:cntrl:]]/}"
+  printf '\e]133;A\a'
+}
+
+_tyme_term_preexec() {
+  local words=(${(z)3})
+  while [[ $words[1] == *=* ]]; do shift words; done
+  printf '\e]777;tyme-term;exec;%s\a' "${words[1]//[[:cntrl:]]/}"
+}
+
+_tyme_term_submit() {
+  BUFFER=$(<"$TYME_TERM_DIR/submit")
+  zle accept-line
+}
+
+zle -N _tyme_term_submit
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _tyme_term_precmd
+add-zsh-hook preexec _tyme_term_preexec
