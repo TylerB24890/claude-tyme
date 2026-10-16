@@ -2,7 +2,8 @@
   "name": "tyme-term",
   "description": "Claude Code hooks for the tyme-term terminal.",
   "owner": {
-    "name": "tyme-term"
+    "name": "Tyler Bailey",
+    "email": "tylerb.media@gmail.com"
   },
   "plugins": [
     {
