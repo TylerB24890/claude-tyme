@@ -1,0 +1,5 @@
+{
+  "name": "tyme-term",
+  "version": "0.1.0",
+  "description": "Tells tyme-term when Claude is waiting for a prompt or asking a question."
+}

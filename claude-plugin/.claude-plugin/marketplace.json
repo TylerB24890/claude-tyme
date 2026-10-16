@@ -1,0 +1,14 @@
+{
+  "name": "tyme-term",
+  "description": "Claude Code hooks for the tyme-term terminal.",
+  "owner": {
+    "name": "tyme-term"
+  },
+  "plugins": [
+    {
+      "name": "tyme-term",
+      "source": "./plugins/tyme-term",
+      "description": "Tells tyme-term when Claude is waiting for a prompt or asking a question."
+    }
+  ]
+}
