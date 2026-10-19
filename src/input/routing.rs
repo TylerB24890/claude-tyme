@@ -61,6 +61,7 @@ pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) ->
     };
 
     match key {
+        Key::Enter if mods.is_none() && claude && state.empty => Route::Ignore,
         Key::Enter if mods.is_none() => Route::Submit,
         Key::ArrowUp if mods.is_none() && state.on_first_row => Route::HistoryPrev,
         Key::ArrowDown if mods.is_none() && state.on_last_row => Route::HistoryNext,
@@ -281,6 +282,14 @@ mod tests {
         assert_eq!(
             route(VISIBLE, &key(Key::Enter, NONE), TYPED, TermMode::empty()),
             Route::Submit
+        );
+    }
+
+    #[test]
+    fn claude_enter_in_empty_box_sends_nothing() {
+        assert_eq!(
+            route(VISIBLE, &key(Key::Enter, NONE), EMPTY, TermMode::empty()),
+            Route::Ignore
         );
     }
 
