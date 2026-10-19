@@ -307,7 +307,7 @@ impl eframe::App for App {
         self.route_input(&ctx);
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
-        egui::Panel::bottom("strip")
+        let strip = egui::Panel::bottom("strip")
             .resizable(false)
             .exact_size(STRIP_ROWS * fonts.cell_height + 2.0 * STRIP_MARGIN)
             .frame(
@@ -316,6 +316,15 @@ impl eframe::App for App {
                     .inner_margin(STRIP_MARGIN),
             )
             .show(ui, |ui| self.show_strip(ui, &fonts));
+        let pressed_in_strip = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|pos| strip.response.rect.contains(pos))
+        });
+        if pressed_in_strip {
+            self.session.emulator().term.selection = None;
+        }
 
         let show_cursor = !self.mode.box_active();
         egui::CentralPanel::default()
