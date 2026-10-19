@@ -7,6 +7,7 @@ pub enum Signal {
     Prompt,
     Cwd(PathBuf),
     Exec(String),
+    Submitted,
     Claude(ClaudeSignal),
 }
 
@@ -81,6 +82,7 @@ fn parse_osc(params: &[&[u8]]) -> Option<Signal> {
         [b"133", b"A", ..] => Some(Signal::Prompt),
         [b"777", b"tyme-term", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
         [b"777", b"tyme-term", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
+        [b"777", b"tyme-term", b"submitted"] => Some(Signal::Submitted),
         [b"777", b"tyme-term", b"claude", name, ..] => {
             ClaudeSignal::from_name(name).map(Signal::Claude)
         }
@@ -118,6 +120,14 @@ mod tests {
         assert_eq!(
             scan(b"\x1b]777;tyme-term;exec;claude\x1b\\"),
             vec![Signal::Exec("claude".into())]
+        );
+    }
+
+    #[test]
+    fn submitted_ack() {
+        assert_eq!(
+            scan(b"\x1b]777;tyme-term;submitted\x07"),
+            vec![Signal::Submitted]
         );
     }
 

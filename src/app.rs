@@ -37,6 +37,7 @@ pub struct App {
     claude_history: History,
     claude_history_file: PathBuf,
     recalled: Option<String>,
+    submit_pending: bool,
     names: HashSet<String>,
     cwd: PathBuf,
 }
@@ -79,6 +80,7 @@ impl App {
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
             recalled: None,
+            submit_pending: false,
             names: HashSet::new(),
             cwd: home,
         })
@@ -185,13 +187,21 @@ impl App {
         }
     }
 
+    /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
     fn submit(&mut self, ctx: &egui::Context) {
+        let claude = matches!(self.mode, Mode::Claude(_));
+        if !claude && self.submit_pending {
+            return;
+        }
         let text = self.input.take();
-        let bytes = if let Mode::Claude(_) = self.mode {
+        let bytes = if claude {
             claude_submit(&text)
         } else {
             match submit_bytes(&self.paths, &text) {
-                Ok(bytes) => bytes,
+                Ok(bytes) => {
+                    self.submit_pending = true;
+                    bytes
+                }
                 Err(_) => {
                     self.input.set_text(ctx, text);
                     return;
@@ -286,6 +296,7 @@ impl eframe::App for App {
             match &signal {
                 Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
                 Signal::Cwd(path) => self.cwd = path.clone(),
+                Signal::Submitted => self.submit_pending = false,
                 _ => {}
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));

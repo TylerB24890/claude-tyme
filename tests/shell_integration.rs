@@ -117,6 +117,13 @@ fn exec_reports_first_word_after_assignments() {
 }
 
 #[test]
+fn submit_is_acknowledged() {
+    let mut shell = TestShell::start("ack", "");
+    shell.submit("true");
+    shell.wait_for(|s| *s == Signal::Submitted);
+}
+
+#[test]
 fn submit_preserves_unicode() {
     let shell = TestShell::start("unicode", "");
     shell.submit("echo héllo 🚀");

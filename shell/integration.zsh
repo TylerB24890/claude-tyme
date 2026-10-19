@@ -15,6 +15,7 @@ _tyme_term_preexec() {
 
 _tyme_term_submit() {
   BUFFER=$(<"$TYME_TERM_DIR/submit")
+  printf '\e]777;tyme-term;submitted\a'
   zle accept-line
 }
 
