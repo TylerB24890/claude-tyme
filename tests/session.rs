@@ -74,6 +74,6 @@ fn resize_reaches_child() {
 
 #[test]
 fn signals_reach_session() {
-    let session = spawn("/usr/bin/printf", &["\\033]133;A\\007hi"]);
+    let session = spawn("/usr/bin/printf", &["\\033]777;tyme-term;prompt\\007hi"]);
     wait_until(|| session.signals().contains(&Signal::Prompt));
 }

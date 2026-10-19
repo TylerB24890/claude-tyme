@@ -79,7 +79,7 @@ impl Default for SignalScanner {
 
 fn parse_osc(params: &[&[u8]]) -> Option<Signal> {
     match params {
-        [b"133", b"A", ..] => Some(Signal::Prompt),
+        [b"777", b"tyme-term", b"prompt"] => Some(Signal::Prompt),
         [b"777", b"tyme-term", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
         [b"777", b"tyme-term", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
         [b"777", b"tyme-term", b"submitted"] => Some(Signal::Submitted),
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn prompt_mark() {
-        assert_eq!(scan(b"\x1b]133;A\x07"), vec![Signal::Prompt]);
+        assert_eq!(scan(b"\x1b]777;tyme-term;prompt\x07"), vec![Signal::Prompt]);
     }
 
     #[test]
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn ignores_foreign_osc() {
         assert_eq!(
-            scan(b"\x1b]777;notify;title;body\x07\x1b]0;title\x07\x1b]133;D;0\x07"),
+            scan(b"\x1b]777;notify;title;body\x07\x1b]0;title\x07\x1b]133;A\x07\x1b]133;D;0\x07"),
             vec![]
         );
     }

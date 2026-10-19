@@ -4,7 +4,7 @@ _tyme_term_precmd() {
   bindkey -M viins '^[[9999~' _tyme_term_submit
   bindkey -M vicmd '^[[9999~' _tyme_term_submit
   printf '\e]777;tyme-term;cwd;%s\a' "${PWD//[[:cntrl:]]/}"
-  printf '\e]133;A\a'
+  printf '\e]777;tyme-term;prompt\a'
 }
 
 _tyme_term_preexec() {
