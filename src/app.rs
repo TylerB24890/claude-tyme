@@ -106,7 +106,9 @@ impl App {
         });
         for found in shortcuts {
             match found {
-                Shortcut::NewTab => self.new_tab(ctx, Place::AfterTab(self.active)),
+                Shortcut::NewTab => {
+                    self.new_tab(ctx, self.active_dir(), Place::AfterTab(self.active))
+                }
                 Shortcut::SwitchTo(n) => {
                     if let Some(id) = self.layout.nth(n) {
                         self.active = id;
@@ -117,11 +119,39 @@ impl App {
         }
     }
 
-    fn new_tab(&mut self, ctx: &egui::Context, place: Place) {
-        let dir = self
-            .tabs
+    fn apply_sidebar(&mut self, ctx: &egui::Context, action: SidebarAction) {
+        match action {
+            SidebarAction::Activate(id) => self.active = id,
+            SidebarAction::NewTab => self.new_tab(ctx, self.active_dir(), Place::End),
+            SidebarAction::NewGroup => {
+                self.layout.new_group();
+            }
+            SidebarAction::NewTabInGroup(group) => {
+                let dir = self
+                    .layout
+                    .group(group)
+                    .and_then(|group| group.tabs.first())
+                    .and_then(|first| self.tabs.get(first))
+                    .map_or_else(|| self.active_dir(), |tab| tab.cwd().to_path_buf());
+                self.new_tab(ctx, dir, Place::IntoGroup(group));
+            }
+            SidebarAction::CreateGroup(id) => {
+                self.layout.create_group(&[id]);
+            }
+            SidebarAction::Ungroup(id) => self.layout.ungroup(id),
+            SidebarAction::Close(id) => self.request_close(ctx, id),
+            SidebarAction::RemoveGroup(group) => self.layout.remove_group(group),
+            SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
+        }
+    }
+
+    fn active_dir(&self) -> PathBuf {
+        self.tabs
             .get(&self.active)
-            .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf());
+            .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
+    }
+
+    fn new_tab(&mut self, ctx: &egui::Context, dir: PathBuf, place: Place) {
         let id = self.layout.new_tab_id();
         if let Ok(tab) = Tab::spawn(ctx, id, &self.home, &dir, self.size) {
             self.tabs.insert(id, tab);
@@ -213,9 +243,7 @@ impl eframe::App for App {
             .show(ui, |ui| sidebar::show(ui, &self.layout, &rows, self.active))
             .inner;
         for action in actions {
-            match action {
-                SidebarAction::Activate(id) => self.active = id,
-            }
+            self.apply_sidebar(&ctx, action);
         }
 
         egui::CentralPanel::default()

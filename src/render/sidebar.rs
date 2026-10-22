@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Margin, RichText, Sense};
 
-use crate::layout::{Item, Layout, TabId};
-use crate::render::theme::{ACCENT, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
+use crate::layout::{Group, GroupId, Item, Layout, TabId};
+use crate::render::theme::{ACCENT, BORDER, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
+const GROUP_INDENT: f32 = 12.0;
 
 pub struct TabRow {
     pub claude: bool,
@@ -20,6 +21,14 @@ pub struct TabRow {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SidebarAction {
     Activate(TabId),
+    NewTab,
+    NewGroup,
+    NewTabInGroup(GroupId),
+    CreateGroup(TabId),
+    Ungroup(TabId),
+    Close(TabId),
+    RemoveGroup(GroupId),
+    ToggleCollapsed(GroupId),
 }
 
 pub fn show(
@@ -31,14 +40,114 @@ pub fn show(
     header(ui);
     let mut actions = Vec::new();
     for item in &layout.items {
-        if let Item::Tab(id) = item
-            && let Some(row) = rows.get(id)
-            && tab_row(ui, row, *id == active).clicked()
-        {
-            actions.push(SidebarAction::Activate(*id));
+        match item {
+            Item::Tab(id) => tab_entry(ui, *id, rows, active, false, &mut actions),
+            Item::Group(group) => group_entry(ui, group, rows, active, &mut actions),
         }
     }
+    let rest = ui.available_rect_before_wrap();
+    ui.interact(rest, ui.scope_id().with("empty"), Sense::click())
+        .context_menu(|ui| {
+            if ui.button("New Tab Group").clicked() {
+                actions.push(SidebarAction::NewGroup);
+            }
+            if ui.button("New Tab").clicked() {
+                actions.push(SidebarAction::NewTab);
+            }
+        });
     actions
+}
+
+fn tab_entry(
+    ui: &mut egui::Ui,
+    id: TabId,
+    rows: &HashMap<TabId, TabRow>,
+    active: TabId,
+    grouped: bool,
+    actions: &mut Vec<SidebarAction>,
+) {
+    let Some(row) = rows.get(&id) else {
+        return;
+    };
+    let response = tab_row(ui, row, id == active);
+    if response.clicked() {
+        actions.push(SidebarAction::Activate(id));
+    }
+    response.context_menu(|ui| {
+        if ui.button("Create group").clicked() {
+            actions.push(SidebarAction::CreateGroup(id));
+        }
+        if grouped && ui.button("Remove from group").clicked() {
+            actions.push(SidebarAction::Ungroup(id));
+        }
+        if ui.button("Close").clicked() {
+            actions.push(SidebarAction::Close(id));
+        }
+    });
+}
+
+fn group_entry(
+    ui: &mut egui::Ui,
+    group: &Group,
+    rows: &HashMap<TabId, TabRow>,
+    active: TabId,
+    actions: &mut Vec<SidebarAction>,
+) {
+    let name = group
+        .tabs
+        .first()
+        .and_then(|tab| rows.get(tab))
+        .map_or("New group", |row| row.project.as_str());
+    let response = group_row(ui, name, group.collapsed);
+    let flagged = group
+        .tabs
+        .iter()
+        .any(|tab| *tab != active && rows.get(tab).is_some_and(|row| row.waiting));
+    if group.collapsed && flagged {
+        attention_dot(ui, response.rect);
+    }
+    if response.clicked() {
+        actions.push(SidebarAction::ToggleCollapsed(group.id));
+    }
+    response.context_menu(|ui| {
+        if ui.button("New tab in group").clicked() {
+            actions.push(SidebarAction::NewTabInGroup(group.id));
+        }
+        if ui.button("Remove group").clicked() {
+            actions.push(SidebarAction::RemoveGroup(group.id));
+        }
+    });
+    if group.collapsed || group.tabs.is_empty() {
+        return;
+    }
+    let tabs = ui.horizontal(|ui| {
+        ui.add_space(GROUP_INDENT);
+        ui.vertical(|ui| {
+            for tab in &group.tabs {
+                tab_entry(ui, *tab, rows, active, true, actions);
+            }
+        });
+    });
+    let rect = tabs.response.rect;
+    let x = rect.left() + GROUP_INDENT / 2.0;
+    ui.painter()
+        .vline(x, rect.y_range(), egui::Stroke::new(1.0, BORDER));
+}
+
+fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
+    let chevron = if collapsed { "▸" } else { "▾" };
+    egui::Frame::NONE
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
+                ui.label(RichText::new(name).size(14.0).color(TEXT));
+            });
+        })
+        .response
+        .interact(Sense::click())
 }
 
 pub fn header(ui: &mut egui::Ui) {
