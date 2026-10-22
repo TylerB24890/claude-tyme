@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
@@ -11,6 +12,8 @@ const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
 const CLOSE_SIZE: f32 = 16.0;
+const EMPTY_MIN_HEIGHT: f32 = 40.0;
+const PULSE_FRAME: Duration = Duration::from_millis(50);
 
 pub struct TabRow {
     pub claude: bool,
@@ -59,14 +62,28 @@ pub fn show(
 ) -> Vec<SidebarAction> {
     header(ui);
     let mut actions = Vec::new();
-    for item in &layout.items {
-        match item {
-            Item::Tab(id) => tab_entry(ui, *id, rows, active, selection, false, &mut actions),
-            Item::Group(group) => group_entry(ui, group, rows, active, selection, &mut actions),
-        }
-    }
-    let rest = ui.available_rect_before_wrap();
-    let empty = ui.interact(rest, ui.scope_id().with("empty"), Sense::click());
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for item in &layout.items {
+                match item {
+                    Item::Tab(id) => {
+                        tab_entry(ui, *id, rows, active, selection, false, &mut actions)
+                    }
+                    Item::Group(group) => {
+                        group_entry(ui, group, rows, active, selection, &mut actions)
+                    }
+                }
+            }
+            empty_space(ui, &mut actions);
+        });
+    actions
+}
+
+fn empty_space(ui: &mut egui::Ui, actions: &mut Vec<SidebarAction>) {
+    let height = ui.available_height().max(EMPTY_MIN_HEIGHT);
+    let (rest, empty) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
     if empty.dnd_hover_payload::<Dragged>().is_some() {
         drop_line(ui, rest, rest.top());
     }
@@ -81,7 +98,6 @@ pub fn show(
             actions.push(SidebarAction::NewTab);
         }
     });
-    actions
 }
 
 fn tab_entry(
@@ -338,5 +354,5 @@ fn attention_dot(ui: &egui::Ui, rect: egui::Rect) {
     let center = egui::pos2(rect.right() - 12.0, rect.center().y);
     ui.painter()
         .circle_filled(center, DOT_RADIUS, CLAUDE.gamma_multiply(0.6 + 0.4 * phase));
-    ui.ctx().request_repaint();
+    ui.ctx().request_repaint_after(PULSE_FRAME);
 }
