@@ -1,0 +1,315 @@
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use alacritty_terminal::event::Event;
+use alacritty_terminal::grid::Scroll;
+use eframe::egui;
+
+use crate::input::highlight::{layout_job, load_names, tokenize};
+use crate::input::history::{History, parse_claude_history, parse_zsh_history};
+use crate::input::input_box::{BoxKind, InputBox};
+use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
+use crate::input::routing::{Input, Route, route};
+use crate::layout::TabId;
+use crate::render::fonts::TermFonts;
+use crate::render::grid_view::GridView;
+use crate::render::palette::Palette;
+use crate::render::theme::STATUS_COLOR;
+use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
+use crate::terminal::keys::{claude_submit, encode_paste};
+use crate::terminal::session::{GridSize, Session};
+use crate::terminal::signals::Signal;
+
+pub enum TabEvent {
+    Exit,
+    Title(String),
+    ResetTitle,
+}
+
+pub struct Tab {
+    session: Session,
+    paths: ShellPaths,
+    grid: GridView,
+    input: InputBox,
+    mode: Mode,
+    shell_history: History,
+    claude_history: History,
+    claude_history_file: PathBuf,
+    recalled: Option<String>,
+    submit_pending: bool,
+    names: HashSet<String>,
+    cwd: PathBuf,
+}
+
+impl Tab {
+    pub fn spawn(
+        ctx: &egui::Context,
+        id: TabId,
+        home: &Path,
+        dir: &Path,
+        size: GridSize,
+    ) -> io::Result<Tab> {
+        let ctx = ctx.clone();
+        let parent_env = std::env::vars().collect();
+        let paths =
+            shell_integration::install(&home.join("Library/Application Support/tyme-term"))?;
+        let options = tty_options(&paths, &parent_env, dir);
+        let shell_history = std::fs::read(home.join(".zsh_history"))
+            .map(|bytes| parse_zsh_history(&bytes))
+            .unwrap_or_default();
+        let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
+
+        Ok(Tab {
+            session,
+            paths,
+            grid: GridView::default(),
+            input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
+            mode: Mode::Starting,
+            shell_history: History::new(shell_history),
+            claude_history: History::new(Vec::new()),
+            claude_history_file: home.join(".claude/history.jsonl"),
+            recalled: None,
+            submit_pending: false,
+            names: HashSet::new(),
+            cwd: dir.to_path_buf(),
+        })
+    }
+
+    pub fn update(&mut self, ctx: &egui::Context, palette: &Palette) -> Vec<TabEvent> {
+        let mut tab_events = Vec::new();
+        for event in self.session.events() {
+            match event {
+                Event::PtyWrite(text) => self.session.write(text.into_bytes()),
+                Event::ColorRequest(index, format) => {
+                    let rgb = palette.rgb(index, self.session.emulator().term.colors());
+                    self.session.write(format(rgb).into_bytes());
+                }
+                Event::TextAreaSizeRequest(format) => {
+                    if let Some(size) = self.grid.size() {
+                        self.session.write(format(size.into()).into_bytes());
+                    }
+                }
+                Event::ClipboardStore(_, text) => ctx.copy_text(text),
+                Event::Title(title) => tab_events.push(TabEvent::Title(title)),
+                Event::ResetTitle => tab_events.push(TabEvent::ResetTitle),
+                Event::Exit => tab_events.push(TabEvent::Exit),
+                _ => {}
+            }
+        }
+
+        let was_claude = matches!(self.mode, Mode::Claude(_));
+        for signal in self.session.signals() {
+            match &signal {
+                Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
+                Signal::Cwd(path) => self.cwd = path.clone(),
+                Signal::Submitted => self.submit_pending = false,
+                _ => {}
+            }
+            self.mode = self.mode.next(&ModeEvent::Signal(signal));
+        }
+        if !was_claude && matches!(self.mode, Mode::Claude(_)) {
+            self.load_claude_history();
+        }
+        tab_events
+    }
+
+    pub fn route_input(&mut self, ctx: &egui::Context) {
+        if self
+            .recalled
+            .as_deref()
+            .is_some_and(|recalled| recalled != self.input.text())
+        {
+            self.history_mut().reset();
+            self.recalled = None;
+        }
+        let term_mode = *self.session.emulator().term.mode();
+        let state = self.input.state(ctx);
+        let selection = self.grid.selection_text(&self.session);
+        let mut mode = self.mode;
+        let mut routes = Vec::new();
+        let mut copied = None;
+
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let input = match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Input::Key {
+                        key: *key,
+                        mods: *modifiers,
+                    },
+                    egui::Event::Text(text) => Input::Text(text.clone()),
+                    egui::Event::Copy if selection.is_some() => {
+                        copied = selection.clone();
+                        return false;
+                    }
+                    egui::Event::Paste(text) if !mode.box_active() => {
+                        routes.push(Route::Pty(encode_paste(text, term_mode)));
+                        return false;
+                    }
+                    _ => return true,
+                };
+
+                let box_was_active = mode.box_active();
+                let routed = route(mode, &input, state, term_mode);
+                mode = match routed {
+                    Route::Toggle => mode.next(&ModeEvent::Toggle),
+                    Route::Handoff(_) => mode.next(&ModeEvent::Handoff),
+                    Route::EscToClaude => mode.next(&ModeEvent::EscWhileHidden),
+                    _ => mode,
+                };
+                let keep = routed == Route::Box || (routed == Route::Ignore && !box_was_active);
+                routes.push(routed);
+                keep
+            })
+        });
+
+        self.mode = mode;
+        if let Some(text) = copied {
+            ctx.copy_text(text);
+        }
+        for routed in routes {
+            self.apply(ctx, routed);
+        }
+    }
+
+    pub fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
+        if self.mode.box_active() {
+            if matches!(self.mode, Mode::Claude(_)) {
+                self.input.show(ui, BoxKind::Claude, fonts, None);
+                return;
+            }
+            let font = fonts.regular.clone();
+            let (names, cwd) = (&self.names, &self.cwd);
+            let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                let text = buffer.as_str();
+                let tokens = tokenize(text, &|word| is_known(names, cwd, word));
+                ui.fonts_mut(|f| f.layout_job(layout_job(text, &tokens, font.clone(), wrap_width)))
+            };
+            self.input
+                .show(ui, BoxKind::Shell, fonts, Some(&mut layouter));
+            return;
+        }
+        let status = match self.mode {
+            Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)) => {
+                "keys go to Claude · Cmd+I for the input box"
+            }
+            Mode::Shell { box_on: false } | Mode::Claude(ClaudeBox::Hidden(HideReason::Manual)) => {
+                "input box off · Cmd+I to turn on"
+            }
+            _ => "running",
+        };
+        ui.label(
+            egui::RichText::new(status)
+                .font(fonts.regular.clone())
+                .color(STATUS_COLOR),
+        );
+    }
+
+    pub fn show_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        palette: &Palette,
+        fonts: &TermFonts,
+    ) {
+        let show_cursor = !self.mode.box_active();
+        self.grid
+            .show(ui, rect, &mut self.session, palette, fonts, show_cursor);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.session.emulator().term.selection = None;
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, routed: Route) {
+        match routed {
+            Route::Pty(bytes) | Route::Handoff(bytes) => self.write_input(bytes),
+            Route::EscToClaude => self.write_input(b"\x1b".to_vec()),
+            Route::Submit => self.submit(ctx),
+            Route::ClearBox => {
+                self.input.take();
+            }
+            Route::HistoryPrev => self.recall(ctx, true),
+            Route::HistoryNext => self.recall(ctx, false),
+            Route::Box | Route::Toggle | Route::Ignore => {}
+        }
+    }
+
+    /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
+    fn submit(&mut self, ctx: &egui::Context) {
+        let claude = matches!(self.mode, Mode::Claude(_));
+        if !claude && self.submit_pending {
+            return;
+        }
+        let text = self.input.take();
+        let bytes = if claude {
+            claude_submit(&text)
+        } else {
+            match submit_bytes(&self.paths, &text) {
+                Ok(bytes) => {
+                    self.submit_pending = true;
+                    bytes
+                }
+                Err(_) => {
+                    self.input.set_text(ctx, text);
+                    return;
+                }
+            }
+        };
+        self.write_input(bytes);
+        self.history_mut().push(text);
+        self.recalled = None;
+    }
+
+    fn recall(&mut self, ctx: &egui::Context, older: bool) {
+        let current = self.input.text().to_owned();
+        let history = self.history_mut();
+        let entry = if older {
+            history.older(&current)
+        } else {
+            history.newer()
+        };
+        if let Some(entry) = entry.map(str::to_owned) {
+            self.input.set_text(ctx, entry.clone());
+            self.recalled = Some(entry);
+        }
+    }
+
+    fn history_mut(&mut self) -> &mut History {
+        match self.mode {
+            Mode::Claude(_) => &mut self.claude_history,
+            _ => &mut self.shell_history,
+        }
+    }
+
+    fn load_claude_history(&mut self) {
+        self.claude_history = History::new(
+            std::fs::read_to_string(&self.claude_history_file)
+                .map(|text| parse_claude_history(&text, &self.cwd))
+                .unwrap_or_default(),
+        );
+    }
+
+    fn write_input(&mut self, bytes: Vec<u8>) {
+        self.session.emulator().term.scroll_display(Scroll::Bottom);
+        self.session.write(bytes);
+    }
+}
+
+fn is_known(names: &HashSet<String>, cwd: &Path, word: &str) -> bool {
+    names.contains(word) || (word.contains('/') && cwd.join(word).exists())
+}

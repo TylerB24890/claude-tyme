@@ -39,7 +39,11 @@ pub fn install(base: &Path) -> io::Result<ShellPaths> {
     })
 }
 
-pub fn tty_options(paths: &ShellPaths, parent_env: &HashMap<String, String>) -> Options {
+pub fn tty_options(
+    paths: &ShellPaths,
+    parent_env: &HashMap<String, String>,
+    dir: &Path,
+) -> Options {
     let home = parent_env.get("HOME").cloned().unwrap_or_default();
     let zsh_dir = paths.zsh_dir.display().to_string();
     let mut env = HashMap::from([
@@ -64,7 +68,7 @@ pub fn tty_options(paths: &ShellPaths, parent_env: &HashMap<String, String>) -> 
 
     Options {
         shell: Some(Shell::new("/bin/zsh".into(), vec!["-l".into()])),
-        working_directory: Some(home.into()),
+        working_directory: Some(dir.to_path_buf()),
         env,
         ..Default::default()
     }
@@ -97,7 +101,14 @@ mod tests {
         for (key, value) in pairs {
             env.insert(key.to_string(), value.to_string());
         }
-        tty_options(&paths(), &env).env
+        tty_options(&paths(), &env, Path::new("/w")).env
+    }
+
+    #[test]
+    fn tty_options_starts_in_given_dir() {
+        let env = HashMap::from([("HOME".to_owned(), "/home/me".to_owned())]);
+        let options = tty_options(&paths(), &env, Path::new("/work/proj"));
+        assert_eq!(options.working_directory, Some(PathBuf::from("/work/proj")));
     }
 
     #[test]

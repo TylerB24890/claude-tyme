@@ -42,8 +42,12 @@ impl TestShell {
             cell_width: 8,
             cell_height: 16,
         };
-        let session =
-            Session::spawn(&tty_options(&paths, &parent_env), size, Arc::new(|| {})).unwrap();
+        let session = Session::spawn(
+            &tty_options(&paths, &parent_env, &home),
+            size,
+            Arc::new(|| {}),
+        )
+        .unwrap();
         let mut shell = TestShell {
             session,
             paths,

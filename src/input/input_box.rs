@@ -25,11 +25,11 @@ pub struct InputBox {
 }
 
 impl InputBox {
-    pub fn new() -> InputBox {
+    pub fn new(id: Id) -> InputBox {
         InputBox {
             text: String::new(),
             galley: None,
-            id: Id::unique("tyme-input"),
+            id,
         }
     }
 
@@ -104,11 +104,5 @@ impl InputBox {
 
     pub fn text(&self) -> &str {
         &self.text
-    }
-}
-
-impl Default for InputBox {
-    fn default() -> InputBox {
-        InputBox::new()
     }
 }
