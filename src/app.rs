@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::layout::TabId;
+use crate::input::routing::{Shortcut, shortcut};
+use crate::layout::{Layout, Place, TabId};
 use crate::render::fonts::{self, TermFonts};
+use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
-use crate::render::sidebar;
+use crate::render::sidebar::{self, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
@@ -19,9 +22,12 @@ const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
 
 pub struct App {
-    tab: Tab,
-    palette: Palette,
+    tabs: HashMap<TabId, Tab>,
+    layout: Layout,
+    active: TabId,
     home: PathBuf,
+    palette: Palette,
+    size: GridSize,
 }
 
 impl App {
@@ -35,7 +41,10 @@ impl App {
             cell_width: 8,
             cell_height: 16,
         };
-        let tab = Tab::spawn(&cc.egui_ctx, TabId(1), &home, &home, size)?;
+        let mut layout = Layout::default();
+        let id = layout.new_tab_id();
+        layout.insert(id, Place::End);
+        let tab = Tab::spawn(&cc.egui_ctx, id, &home, &home, size)?;
 
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.options_mut(|o| {
@@ -44,31 +53,114 @@ impl App {
         });
 
         Ok(App {
-            tab,
-            palette: Palette::default(),
+            tabs: HashMap::from([(id, tab)]),
+            layout,
+            active: id,
             home,
+            palette: Palette::default(),
+            size,
         })
+    }
+
+    fn update_tabs(&mut self, ctx: &egui::Context) {
+        let mut exited = Vec::new();
+        for (id, tab) in &mut self.tabs {
+            for event in tab.update(ctx, &self.palette) {
+                match event {
+                    TabEvent::Exit => exited.push(*id),
+                    TabEvent::Title(title) if *id == self.active => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title))
+                    }
+                    TabEvent::ResetTitle if *id == self.active => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title("tyme-term".into()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in exited {
+            self.close_tab(ctx, id);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let mut shortcuts = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match shortcut(*key, *modifiers) {
+                    Some(found) => {
+                        shortcuts.push(found);
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            })
+        });
+        for found in shortcuts {
+            match found {
+                Shortcut::NewTab => self.new_tab(ctx, Place::AfterTab(self.active)),
+                Shortcut::SwitchTo(n) => {
+                    if let Some(id) = self.layout.nth(n) {
+                        self.active = id;
+                    }
+                }
+                Shortcut::CloseTab => {}
+            }
+        }
+    }
+
+    fn new_tab(&mut self, ctx: &egui::Context, place: Place) {
+        let dir = self
+            .tabs
+            .get(&self.active)
+            .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf());
+        let id = self.layout.new_tab_id();
+        if let Ok(tab) = Tab::spawn(ctx, id, &self.home, &dir, self.size) {
+            self.tabs.insert(id, tab);
+            self.layout.insert(id, place);
+            self.active = id;
+        }
+    }
+
+    fn close_tab(&mut self, ctx: &egui::Context, id: TabId) {
+        let next = self.layout.next_after_close(id);
+        self.layout.remove(id);
+        if let Some(tab) = self.tabs.remove(&id) {
+            tab.close();
+        }
+        if self.active == id
+            && let Some(next) = next
+        {
+            self.active = next;
+        }
+        if self.tabs.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        for event in self.tab.update(&ctx, &self.palette) {
-            match event {
-                TabEvent::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                TabEvent::Title(title) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title))
-                }
-                TabEvent::ResetTitle => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("tyme-term".into()))
-                }
-            }
+        self.update_tabs(&ctx);
+        self.handle_shortcuts(&ctx);
+        if let Some(tab) = self.tabs.get_mut(&self.active) {
+            tab.route_input(&ctx);
         }
-        self.tab.route_input(&ctx);
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
-        egui::Panel::left("sidebar")
+        let rows = self
+            .tabs
+            .iter()
+            .map(|(id, tab)| (*id, tab.row(&self.home)))
+            .collect();
+        let actions = egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)
             .show_separator_line(false)
@@ -77,10 +169,13 @@ impl eframe::App for App {
                     .fill(WINDOW)
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
-            .show(ui, |ui| {
-                sidebar::header(ui);
-                sidebar::tab_row(ui, &self.tab.row(&self.home), true);
-            });
+            .show(ui, |ui| sidebar::show(ui, &self.layout, &rows, self.active))
+            .inner;
+        for action in actions {
+            match action {
+                SidebarAction::Activate(id) => self.active = id,
+            }
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
@@ -110,7 +205,9 @@ impl eframe::App for App {
                             .inner_margin(STRIP_MARGIN)
                             .show(ui, |ui| {
                                 ui.set_min_size(ui.available_size());
-                                self.tab.show_strip(ui, &fonts);
+                                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                                    tab.show_strip(ui, &fonts);
+                                }
                             });
                     });
                 let pressed_in_strip = ctx.input(|i| {
@@ -119,15 +216,21 @@ impl eframe::App for App {
                             .press_origin()
                             .is_some_and(|pos| strip.response.rect.contains(pos))
                 });
-                if pressed_in_strip {
-                    self.tab.clear_selection();
+                if pressed_in_strip && let Some(tab) = self.tabs.get_mut(&self.active) {
+                    tab.clear_selection();
                 }
 
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.inner_margin(GRID_MARGIN))
                     .show(ui, |ui| {
                         let rect = ui.available_rect_before_wrap();
-                        self.tab.show_grid(ui, rect, &self.palette, &fonts);
+                        self.size = grid_size(rect, &fonts);
+                        for tab in self.tabs.values_mut() {
+                            tab.fit(self.size);
+                        }
+                        if let Some(tab) = self.tabs.get_mut(&self.active) {
+                            tab.show_grid(ui, rect, &self.palette, &fonts);
+                        }
                     });
             });
     }

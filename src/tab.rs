@@ -230,6 +230,14 @@ impl Tab {
             .show(ui, rect, &mut self.session, palette, fonts, show_cursor);
     }
 
+    pub fn fit(&mut self, size: GridSize) {
+        self.grid.fit(&mut self.session, size);
+    }
+
+    pub fn close(self) {
+        self.session.close();
+    }
+
     pub fn clear_selection(&mut self) {
         self.session.emulator().term.selection = None;
     }

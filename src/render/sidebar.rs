@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use eframe::egui::{self, Margin, RichText, Sense};
 
+use crate::layout::{Item, Layout, TabId};
 use crate::render::theme::{ACCENT, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
@@ -10,6 +13,30 @@ pub struct TabRow {
     pub branch: Option<String>,
     pub project: String,
     pub waiting: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SidebarAction {
+    Activate(TabId),
+}
+
+pub fn show(
+    ui: &mut egui::Ui,
+    layout: &Layout,
+    rows: &HashMap<TabId, TabRow>,
+    active: TabId,
+) -> Vec<SidebarAction> {
+    header(ui);
+    let mut actions = Vec::new();
+    for item in &layout.items {
+        if let Item::Tab(id) = item
+            && let Some(row) = rows.get(id)
+            && tab_row(ui, row, *id == active).clicked()
+        {
+            actions.push(SidebarAction::Activate(*id));
+        }
+    }
+    actions
 }
 
 pub fn header(ui: &mut egui::Ui) {

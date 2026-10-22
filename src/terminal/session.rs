@@ -109,6 +109,11 @@ impl Session {
         })
     }
 
+    /// Dropping a `Pty` waits for the child to exit, which a process that ignores SIGHUP never does.
+    pub fn close(self) {
+        thread::spawn(move || drop(self));
+    }
+
     pub fn write(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
     }

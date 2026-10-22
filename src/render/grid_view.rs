@@ -64,6 +64,13 @@ impl GridView {
         self.size
     }
 
+    pub fn fit(&mut self, session: &mut Session, size: GridSize) {
+        if self.size != Some(size) {
+            session.resize(size);
+            self.size = Some(size);
+        }
+    }
+
     pub fn selection_text(&self, session: &Session) -> Option<String> {
         session.emulator().term.selection_to_string()
     }
@@ -218,10 +225,7 @@ impl GridView {
         show_cursor: bool,
     ) {
         let size = grid_size(rect, fonts);
-        if self.size != Some(size) {
-            session.resize(size);
-            self.size = Some(size);
-        }
+        self.fit(session, size);
         if let Some(deadline) = session.flush_sync_timeout() {
             ui.ctx()
                 .request_repaint_after(deadline.saturating_duration_since(Instant::now()));

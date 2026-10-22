@@ -31,6 +31,38 @@ pub enum Route {
     Ignore,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shortcut {
+    NewTab,
+    CloseTab,
+    SwitchTo(usize),
+}
+
+pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
+    if !is_cmd_only(&mods) {
+        return None;
+    }
+    let digits = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    match key {
+        Key::T => Some(Shortcut::NewTab),
+        Key::W => Some(Shortcut::CloseTab),
+        _ => digits
+            .iter()
+            .position(|digit| *digit == key)
+            .map(|i| Shortcut::SwitchTo(i + 1)),
+    }
+}
+
 pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) -> Route {
     if let Input::Key { key: Key::I, mods } = input
         && is_cmd_only(mods)
@@ -142,6 +174,18 @@ mod tests {
 
     fn text(text: &str) -> Input {
         Input::Text(text.to_owned())
+    }
+
+    #[test]
+    fn shortcuts_need_cmd_only() {
+        assert_eq!(shortcut(Key::T, CMD), Some(Shortcut::NewTab));
+        assert_eq!(shortcut(Key::W, CMD), Some(Shortcut::CloseTab));
+        assert_eq!(shortcut(Key::Num1, CMD), Some(Shortcut::SwitchTo(1)));
+        assert_eq!(shortcut(Key::Num9, CMD), Some(Shortcut::SwitchTo(9)));
+        assert_eq!(shortcut(Key::T, NONE), None);
+        assert_eq!(shortcut(Key::T, CTRL), None);
+        assert_eq!(shortcut(Key::T, CMD | SHIFT), None);
+        assert_eq!(shortcut(Key::Num0, CMD), None);
     }
 
     #[test]

@@ -77,3 +77,12 @@ fn signals_reach_session() {
     let session = spawn("/usr/bin/printf", &["\\033]777;tyme-term;prompt\\007hi"]);
     wait_until(|| session.signals().contains(&Signal::Prompt));
 }
+
+#[test]
+fn close_returns_without_waiting_for_the_child() {
+    let session = spawn("/bin/sh", &["-c", "trap '' HUP; sleep 5"]);
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    session.close();
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
