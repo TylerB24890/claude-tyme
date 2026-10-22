@@ -2,13 +2,11 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::input::mode::Mode;
 use crate::layout::TabId;
 use crate::render::fonts::{self, TermFonts};
 use crate::render::palette::Palette;
-use crate::render::theme::{
-    ACCENT, BACKGROUND, BORDER, CARD, CLAUDE, SELECTED, STATUS_COLOR, TEXT, WINDOW,
-};
+use crate::render::sidebar;
+use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 
@@ -16,7 +14,6 @@ const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 220.0;
-const TITLEBAR_HEIGHT: f32 = 28.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
@@ -24,6 +21,7 @@ const GRID_MARGIN: i8 = 12;
 pub struct App {
     tab: Tab,
     palette: Palette,
+    home: PathBuf,
 }
 
 impl App {
@@ -48,54 +46,8 @@ impl App {
         Ok(App {
             tab,
             palette: Palette::default(),
+            home,
         })
-    }
-
-    fn show_sidebar(&self, ui: &mut egui::Ui) {
-        let drag = ui.interact(
-            egui::Rect::from_min_size(
-                ui.max_rect().min,
-                egui::vec2(ui.max_rect().width(), TITLEBAR_HEIGHT),
-            ),
-            ui.scope_id().with("titlebar"),
-            egui::Sense::drag(),
-        );
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        ui.add_space(TITLEBAR_HEIGHT + 8.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("»").size(20.0).color(ACCENT));
-            ui.label(egui::RichText::new("tyme-term").size(16.0).color(TEXT));
-        });
-        ui.add_space(18.0);
-        ui.label(
-            egui::RichText::new("SESSION")
-                .size(11.0)
-                .color(STATUS_COLOR),
-        );
-        ui.add_space(6.0);
-
-        let (icon, color) = match self.tab.mode() {
-            Mode::Claude(_) => ("✳", CLAUDE),
-            _ => (">_", ACCENT),
-        };
-        let folder = self
-            .tab
-            .cwd()
-            .file_name()
-            .map_or_else(|| "/".into(), |name| name.to_string_lossy());
-        egui::Frame::NONE
-            .fill(SELECTED)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(icon).monospace().color(color));
-                    ui.label(egui::RichText::new(folder).size(14.0).color(TEXT));
-                });
-            });
     }
 }
 
@@ -125,7 +77,10 @@ impl eframe::App for App {
                     .fill(WINDOW)
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
-            .show(ui, |ui| self.show_sidebar(ui));
+            .show(ui, |ui| {
+                sidebar::header(ui);
+                sidebar::tab_row(ui, &self.tab.row(&self.home), true);
+            });
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {

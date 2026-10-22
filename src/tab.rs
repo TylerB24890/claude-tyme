@@ -7,6 +7,7 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
+use crate::git::{RepoInfo, repo_info};
 use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
@@ -16,6 +17,7 @@ use crate::layout::TabId;
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
+use crate::render::sidebar::TabRow;
 use crate::render::theme::STATUS_COLOR;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::{claude_submit, encode_paste};
@@ -41,6 +43,7 @@ pub struct Tab {
     submit_pending: bool,
     names: HashSet<String>,
     cwd: PathBuf,
+    repo: Option<RepoInfo>,
 }
 
 impl Tab {
@@ -74,6 +77,7 @@ impl Tab {
             submit_pending: false,
             names: HashSet::new(),
             cwd: dir.to_path_buf(),
+            repo: repo_info(dir),
         })
     }
 
@@ -106,6 +110,9 @@ impl Tab {
                 Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
                 _ => {}
+            }
+            if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
+                self.repo = repo_info(&self.cwd);
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
@@ -235,6 +242,17 @@ impl Tab {
         &self.cwd
     }
 
+    pub fn row(&self, home: &Path) -> TabRow {
+        let root = self.repo.as_ref().map(|repo| repo.root.as_path());
+        TabRow {
+            claude: matches!(self.mode, Mode::Claude(_)),
+            label: dir_label(&self.cwd, home),
+            branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
+            project: project_name(&self.cwd, root, home),
+            waiting: false,
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, routed: Route) {
         match routed {
             Route::Pty(bytes) | Route::Handoff(bytes) => self.write_input(bytes),
@@ -310,6 +328,47 @@ impl Tab {
     }
 }
 
+pub fn dir_label(dir: &Path, home: &Path) -> String {
+    if dir == home {
+        return "~".to_owned();
+    }
+    dir.file_name().map_or_else(
+        || "/".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub fn project_name(dir: &Path, repo_root: Option<&Path>, home: &Path) -> String {
+    dir_label(repo_root.unwrap_or(dir), home)
+}
+
 fn is_known(names: &HashSet<String>, cwd: &Path, word: &str) -> bool {
     names.contains(word) || (word.contains('/') && cwd.join(word).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dir_label_cases() {
+        let home = Path::new("/Users/me");
+        assert_eq!(dir_label(home, home), "~");
+        assert_eq!(dir_label(Path::new("/"), home), "/");
+        assert_eq!(dir_label(Path::new("/Users/me/www/proj"), home), "proj");
+    }
+
+    #[test]
+    fn project_name_prefers_repo_root() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            project_name(
+                Path::new("/Users/me/www/proj/src"),
+                Some(Path::new("/Users/me/www/proj")),
+                home
+            ),
+            "proj"
+        );
+        assert_eq!(project_name(Path::new("/tmp/x"), None, home), "x");
+    }
 }
