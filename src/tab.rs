@@ -257,7 +257,7 @@ impl Tab {
             label: dir_label(&self.cwd, home),
             branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
             project: project_name(&self.cwd, root, home),
-            waiting: false,
+            waiting: self.mode.waiting_on_user(),
         }
     }
 

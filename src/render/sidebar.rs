@@ -6,6 +6,8 @@ use crate::layout::{Item, Layout, TabId};
 use crate::render::theme::{ACCENT, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
+const DOT_RADIUS: f32 = 3.5;
+const PULSE_SECONDS: f64 = 1.2;
 
 pub struct TabRow {
     pub claude: bool,
@@ -72,7 +74,7 @@ pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool) -> egui::Response 
     } else {
         egui::Color32::TRANSPARENT
     };
-    egui::Frame::NONE
+    let response = egui::Frame::NONE
         .fill(fill)
         .corner_radius(6)
         .inner_margin(Margin::symmetric(10, 6))
@@ -90,5 +92,18 @@ pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool) -> egui::Response 
             });
         })
         .response
-        .interact(Sense::click())
+        .interact(Sense::click());
+    if row.waiting && !active {
+        attention_dot(ui, response.rect);
+    }
+    response
+}
+
+fn attention_dot(ui: &egui::Ui, rect: egui::Rect) {
+    let time = ui.input(|i| i.time);
+    let phase = (time / PULSE_SECONDS * std::f64::consts::TAU).sin() as f32;
+    let center = egui::pos2(rect.right() - 12.0, rect.center().y);
+    ui.painter()
+        .circle_filled(center, DOT_RADIUS, CLAUDE.gamma_multiply(0.6 + 0.4 * phase));
+    ui.ctx().request_repaint();
 }

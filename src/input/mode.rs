@@ -65,6 +65,10 @@ impl Mode {
         }
     }
 
+    pub fn waiting_on_user(&self) -> bool {
+        *self == Mode::Claude(ClaudeBox::Hidden(HideReason::Claude))
+    }
+
     pub fn idle(&self) -> bool {
         matches!(self, Mode::Shell { .. } | Mode::Starting)
     }
@@ -174,6 +178,15 @@ mod tests {
             SHELL_ON.next(&ModeEvent::Toggle),
             Mode::Shell { box_on: false }
         );
+    }
+
+    #[test]
+    fn waiting_on_user_only_when_claude_hid_the_box() {
+        assert!(HIDDEN_CLAUDE.waiting_on_user());
+        assert!(!VISIBLE.waiting_on_user());
+        assert!(!Mode::Claude(ClaudeBox::Hidden(HideReason::Manual)).waiting_on_user());
+        assert!(!SHELL_ON.waiting_on_user());
+        assert!(!Mode::Running.waiting_on_user());
     }
 
     #[test]
