@@ -3,6 +3,7 @@ use std::sync::Arc;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
 const MENLO: &str = "/System/Library/Fonts/Menlo.ttc";
+const SF: &str = "/System/Library/Fonts/SFNS.ttf";
 const FACES: [(&str, u32); 4] = [
     ("menlo", 0),
     ("menlo-bold", 1),
@@ -28,6 +29,14 @@ pub fn install(ctx: &egui::Context) {
             FontFamily::Name(name.into())
         };
         fonts.families.insert(key, family);
+    }
+    if let Ok(bytes) = std::fs::read(SF) {
+        fonts
+            .font_data
+            .insert("sf".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
+            family.insert(0, "sf".to_owned());
+        }
     }
     ctx.set_fonts(fonts);
 }

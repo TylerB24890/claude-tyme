@@ -4,7 +4,7 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use eframe::egui::Color32;
 
 const FOREGROUND: Rgb = rgb(0xd4, 0xd4, 0xd4);
-const BACKGROUND: Rgb = rgb(0x1e, 0x1e, 0x1e);
+const BACKGROUND: Rgb = rgb(0x17, 0x1b, 0x1a);
 
 const ANSI: [Rgb; 16] = [
     rgb(0x00, 0x00, 0x00),
@@ -182,7 +182,7 @@ mod tests {
             Flags::INVERSE,
             &Colors::default(),
         );
-        assert_eq!(result, (hex("#1e1e1e"), hex("#d4d4d4")));
+        assert_eq!(result, (hex("#171b1a"), hex("#d4d4d4")));
     }
 
     #[test]

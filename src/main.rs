@@ -6,7 +6,10 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("tyme-term")
             .with_inner_size([1000.0, 650.0])
-            .with_min_inner_size([400.0, 200.0]),
+            .with_min_inner_size([400.0, 200.0])
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false),
         ..Default::default()
     };
     eframe::run_native(
