@@ -10,6 +10,7 @@ const TITLEBAR_HEIGHT: f32 = 28.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
+const CLOSE_SIZE: f32 = 16.0;
 
 pub struct TabRow {
     pub claude: bool,
@@ -95,7 +96,10 @@ fn tab_entry(
     let Some(row) = rows.get(&id) else {
         return;
     };
-    let response = tab_row(ui, row, id == active, selection.contains(id));
+    let (response, close) = tab_row(ui, row, id == active, selection.contains(id));
+    if close {
+        actions.push(SidebarAction::Close(id));
+    }
     response.dnd_set_drag_payload(Dragged::Tab(id));
     tab_drop(ui, &response, id, actions);
     if response.clicked() {
@@ -262,7 +266,13 @@ pub fn header(ui: &mut egui::Ui) {
     ui.add_space(6.0);
 }
 
-pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool, selected: bool) -> egui::Response {
+/// Returns the row's response and whether its close button was clicked.
+pub fn tab_row(
+    ui: &mut egui::Ui,
+    row: &TabRow,
+    active: bool,
+    selected: bool,
+) -> (egui::Response, bool) {
     let (icon, color) = if row.claude {
         ("✳", CLAUDE)
     } else {
@@ -294,10 +304,32 @@ pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool, selected: bool) ->
         })
         .response
         .interact(Sense::click_and_drag());
-    if row.waiting && !active {
+    let show_close = active || response.contains_pointer();
+    let close = show_close && close_button(ui, response.rect, response.id.with("close"));
+    if row.waiting && !show_close {
         attention_dot(ui, response.rect);
     }
-    response
+    (response, close)
+}
+
+fn close_button(ui: &egui::Ui, row: egui::Rect, id: egui::Id) -> bool {
+    let center = egui::pos2(row.right() - 14.0, row.center().y);
+    let rect = egui::Rect::from_center_size(center, egui::vec2(CLOSE_SIZE, CLOSE_SIZE));
+    let response = ui.interact(rect, id, Sense::click());
+    let color = if response.hovered() {
+        ui.painter().rect_filled(rect, 4, BORDER);
+        TEXT
+    } else {
+        STATUS_COLOR
+    };
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::proportional(14.0),
+        color,
+    );
+    response.clicked()
 }
 
 fn attention_dot(ui: &egui::Ui, rect: egui::Rect) {
