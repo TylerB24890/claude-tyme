@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use eframe::egui::{self, Margin, RichText, Sense};
+use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
-use crate::layout::{Group, GroupId, Item, Layout, TabId};
+use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
 use crate::render::theme::{ACCENT, BORDER, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
 use crate::selection::Selection;
 
@@ -32,6 +32,21 @@ pub enum SidebarAction {
     Close(TabId),
     RemoveGroup(GroupId),
     ToggleCollapsed(GroupId),
+    MoveTab(TabId, Place),
+    MoveGroup(GroupId, Place),
+}
+
+#[derive(Clone, Copy)]
+enum Dragged {
+    Tab(TabId),
+    Group(GroupId),
+}
+
+fn moved(dragged: Dragged, place: Place) -> SidebarAction {
+    match dragged {
+        Dragged::Tab(id) => SidebarAction::MoveTab(id, place),
+        Dragged::Group(id) => SidebarAction::MoveGroup(id, place),
+    }
 }
 
 pub fn show(
@@ -50,15 +65,21 @@ pub fn show(
         }
     }
     let rest = ui.available_rect_before_wrap();
-    ui.interact(rest, ui.scope_id().with("empty"), Sense::click())
-        .context_menu(|ui| {
-            if ui.button("New Tab Group").clicked() {
-                actions.push(SidebarAction::NewGroup);
-            }
-            if ui.button("New Tab").clicked() {
-                actions.push(SidebarAction::NewTab);
-            }
-        });
+    let empty = ui.interact(rest, ui.scope_id().with("empty"), Sense::click());
+    if empty.dnd_hover_payload::<Dragged>().is_some() {
+        drop_line(ui, rest, rest.top());
+    }
+    if let Some(dragged) = empty.dnd_release_payload::<Dragged>() {
+        actions.push(moved(*dragged, Place::End));
+    }
+    empty.context_menu(|ui| {
+        if ui.button("New Tab Group").clicked() {
+            actions.push(SidebarAction::NewGroup);
+        }
+        if ui.button("New Tab").clicked() {
+            actions.push(SidebarAction::NewTab);
+        }
+    });
     actions
 }
 
@@ -75,6 +96,8 @@ fn tab_entry(
         return;
     };
     let response = tab_row(ui, row, id == active, selection.contains(id));
+    response.dnd_set_drag_payload(Dragged::Tab(id));
+    tab_drop(ui, &response, id, actions);
     if response.clicked() {
         let mods = ui.input(|i| i.modifiers);
         actions.push(if mods.command {
@@ -112,6 +135,8 @@ fn group_entry(
         .and_then(|tab| rows.get(tab))
         .map_or("New group", |row| row.project.as_str());
     let response = group_row(ui, name, group.collapsed);
+    response.dnd_set_drag_payload(Dragged::Group(group.id));
+    group_drop(ui, &response, group.id, actions);
     let flagged = group
         .tabs
         .iter()
@@ -144,7 +169,59 @@ fn group_entry(
     let rect = tabs.response.rect;
     let x = rect.left() + GROUP_INDENT / 2.0;
     ui.painter()
-        .vline(x, rect.y_range(), egui::Stroke::new(1.0, BORDER));
+        .vline(x, rect.y_range(), Stroke::new(1.0, BORDER));
+}
+
+fn tab_drop(ui: &egui::Ui, response: &egui::Response, id: TabId, actions: &mut Vec<SidebarAction>) {
+    let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let rect = response.rect;
+    let before = pointer.y < rect.center().y;
+    if response.dnd_hover_payload::<Dragged>().is_some() {
+        drop_line(ui, rect, if before { rect.top() } else { rect.bottom() });
+    }
+    if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
+        let place = if before {
+            Place::BeforeTab(id)
+        } else {
+            Place::AfterTab(id)
+        };
+        actions.push(moved(*dragged, place));
+    }
+}
+
+fn group_drop(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    id: GroupId,
+    actions: &mut Vec<SidebarAction>,
+) {
+    if let Some(dragged) = response.dnd_hover_payload::<Dragged>() {
+        match *dragged {
+            Dragged::Tab(_) => {
+                ui.painter().rect_stroke(
+                    response.rect,
+                    6,
+                    Stroke::new(1.5, ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            Dragged::Group(_) => drop_line(ui, response.rect, response.rect.top()),
+        }
+    }
+    if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
+        let place = match *dragged {
+            Dragged::Tab(_) => Place::IntoGroup(id),
+            Dragged::Group(_) => Place::BeforeGroup(id),
+        };
+        actions.push(moved(*dragged, place));
+    }
+}
+
+fn drop_line(ui: &egui::Ui, rect: egui::Rect, y: f32) {
+    ui.painter()
+        .hline(rect.x_range(), y, Stroke::new(2.0, ACCENT));
 }
 
 fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
@@ -160,7 +237,7 @@ fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
             });
         })
         .response
-        .interact(Sense::click())
+        .interact(Sense::click_and_drag())
 }
 
 pub fn header(ui: &mut egui::Ui) {
@@ -216,7 +293,7 @@ pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool, selected: bool) ->
             });
         })
         .response
-        .interact(Sense::click());
+        .interact(Sense::click_and_drag());
     if row.waiting && !active {
         attention_dot(ui, response.rect);
     }

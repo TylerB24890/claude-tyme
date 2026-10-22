@@ -150,6 +150,8 @@ impl App {
             SidebarAction::Close(id) => self.request_close(ctx, id),
             SidebarAction::RemoveGroup(group) => self.layout.remove_group(group),
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
+            SidebarAction::MoveTab(id, place) => self.layout.move_tab(id, place),
+            SidebarAction::MoveGroup(group, place) => self.layout.move_group(group, place),
         }
     }
 
