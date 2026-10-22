@@ -10,6 +10,7 @@ use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::sidebar::{self, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
+use crate::selection::Selection;
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 
@@ -29,6 +30,7 @@ pub struct App {
     palette: Palette,
     size: GridSize,
     closing: Option<TabId>,
+    selection: Selection,
 }
 
 impl App {
@@ -46,6 +48,8 @@ impl App {
         let id = layout.new_tab_id();
         layout.insert(id, Place::End);
         let tab = Tab::spawn(&cc.egui_ctx, id, &home, &home, size)?;
+        let mut selection = Selection::default();
+        selection.click(id);
 
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.options_mut(|o| {
@@ -61,6 +65,7 @@ impl App {
             palette: Palette::default(),
             size,
             closing: None,
+            selection,
         })
     }
 
@@ -111,7 +116,7 @@ impl App {
                 }
                 Shortcut::SwitchTo(n) => {
                     if let Some(id) = self.layout.nth(n) {
-                        self.active = id;
+                        self.activate(id);
                     }
                 }
                 Shortcut::CloseTab => self.request_close(ctx, self.active),
@@ -121,7 +126,9 @@ impl App {
 
     fn apply_sidebar(&mut self, ctx: &egui::Context, action: SidebarAction) {
         match action {
-            SidebarAction::Activate(id) => self.active = id,
+            SidebarAction::Activate(id) => self.activate(id),
+            SidebarAction::Toggle(id) => self.selection.toggle(id),
+            SidebarAction::Extend(id) => self.selection.extend(id, &self.layout.order()),
             SidebarAction::NewTab => self.new_tab(ctx, self.active_dir(), Place::End),
             SidebarAction::NewGroup => {
                 self.layout.new_group();
@@ -136,13 +143,19 @@ impl App {
                 self.new_tab(ctx, dir, Place::IntoGroup(group));
             }
             SidebarAction::CreateGroup(id) => {
-                self.layout.create_group(&[id]);
+                let tabs = self.selection.targets(id, &self.layout.order());
+                self.layout.create_group(&tabs);
             }
             SidebarAction::Ungroup(id) => self.layout.ungroup(id),
             SidebarAction::Close(id) => self.request_close(ctx, id),
             SidebarAction::RemoveGroup(group) => self.layout.remove_group(group),
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
         }
+    }
+
+    fn activate(&mut self, id: TabId) {
+        self.active = id;
+        self.selection.click(id);
     }
 
     fn active_dir(&self) -> PathBuf {
@@ -156,7 +169,7 @@ impl App {
         if let Ok(tab) = Tab::spawn(ctx, id, &self.home, &dir, self.size) {
             self.tabs.insert(id, tab);
             self.layout.insert(id, place);
-            self.active = id;
+            self.activate(id);
         }
     }
 
@@ -201,10 +214,11 @@ impl App {
         if let Some(tab) = self.tabs.remove(&id) {
             tab.close();
         }
+        self.selection.forget(id);
         if self.active == id
             && let Some(next) = next
         {
-            self.active = next;
+            self.activate(next);
         }
         if self.tabs.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -240,7 +254,9 @@ impl eframe::App for App {
                     .fill(WINDOW)
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
-            .show(ui, |ui| sidebar::show(ui, &self.layout, &rows, self.active))
+            .show(ui, |ui| {
+                sidebar::show(ui, &self.layout, &rows, self.active, &self.selection)
+            })
             .inner;
         for action in actions {
             self.apply_sidebar(&ctx, action);

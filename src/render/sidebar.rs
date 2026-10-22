@@ -4,6 +4,7 @@ use eframe::egui::{self, Margin, RichText, Sense};
 
 use crate::layout::{Group, GroupId, Item, Layout, TabId};
 use crate::render::theme::{ACCENT, BORDER, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
+use crate::selection::Selection;
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
 const DOT_RADIUS: f32 = 3.5;
@@ -21,6 +22,8 @@ pub struct TabRow {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SidebarAction {
     Activate(TabId),
+    Toggle(TabId),
+    Extend(TabId),
     NewTab,
     NewGroup,
     NewTabInGroup(GroupId),
@@ -36,13 +39,14 @@ pub fn show(
     layout: &Layout,
     rows: &HashMap<TabId, TabRow>,
     active: TabId,
+    selection: &Selection,
 ) -> Vec<SidebarAction> {
     header(ui);
     let mut actions = Vec::new();
     for item in &layout.items {
         match item {
-            Item::Tab(id) => tab_entry(ui, *id, rows, active, false, &mut actions),
-            Item::Group(group) => group_entry(ui, group, rows, active, &mut actions),
+            Item::Tab(id) => tab_entry(ui, *id, rows, active, selection, false, &mut actions),
+            Item::Group(group) => group_entry(ui, group, rows, active, selection, &mut actions),
         }
     }
     let rest = ui.available_rect_before_wrap();
@@ -63,15 +67,23 @@ fn tab_entry(
     id: TabId,
     rows: &HashMap<TabId, TabRow>,
     active: TabId,
+    selection: &Selection,
     grouped: bool,
     actions: &mut Vec<SidebarAction>,
 ) {
     let Some(row) = rows.get(&id) else {
         return;
     };
-    let response = tab_row(ui, row, id == active);
+    let response = tab_row(ui, row, id == active, selection.contains(id));
     if response.clicked() {
-        actions.push(SidebarAction::Activate(id));
+        let mods = ui.input(|i| i.modifiers);
+        actions.push(if mods.command {
+            SidebarAction::Toggle(id)
+        } else if mods.shift {
+            SidebarAction::Extend(id)
+        } else {
+            SidebarAction::Activate(id)
+        });
     }
     response.context_menu(|ui| {
         if ui.button("Create group").clicked() {
@@ -91,6 +103,7 @@ fn group_entry(
     group: &Group,
     rows: &HashMap<TabId, TabRow>,
     active: TabId,
+    selection: &Selection,
     actions: &mut Vec<SidebarAction>,
 ) {
     let name = group
@@ -124,7 +137,7 @@ fn group_entry(
         ui.add_space(GROUP_INDENT);
         ui.vertical(|ui| {
             for tab in &group.tabs {
-                tab_entry(ui, *tab, rows, active, true, actions);
+                tab_entry(ui, *tab, rows, active, selection, true, actions);
             }
         });
     });
@@ -172,7 +185,7 @@ pub fn header(ui: &mut egui::Ui) {
     ui.add_space(6.0);
 }
 
-pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool) -> egui::Response {
+pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool, selected: bool) -> egui::Response {
     let (icon, color) = if row.claude {
         ("✳", CLAUDE)
     } else {
@@ -180,6 +193,8 @@ pub fn tab_row(ui: &mut egui::Ui, row: &TabRow, active: bool) -> egui::Response 
     };
     let fill = if active {
         SELECTED
+    } else if selected {
+        SELECTED.gamma_multiply(0.5)
     } else {
         egui::Color32::TRANSPARENT
     };
