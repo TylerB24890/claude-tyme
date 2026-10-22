@@ -65,6 +65,10 @@ impl Mode {
         }
     }
 
+    pub fn idle(&self) -> bool {
+        matches!(self, Mode::Shell { .. } | Mode::Starting)
+    }
+
     pub fn box_active(&self) -> bool {
         matches!(
             self,
@@ -170,6 +174,16 @@ mod tests {
             SHELL_ON.next(&ModeEvent::Toggle),
             Mode::Shell { box_on: false }
         );
+    }
+
+    #[test]
+    fn idle_only_at_prompt_or_starting() {
+        assert!(SHELL_ON.idle());
+        assert!(Mode::Shell { box_on: false }.idle());
+        assert!(Mode::Starting.idle());
+        assert!(!Mode::Running.idle());
+        assert!(!VISIBLE.idle());
+        assert!(!HIDDEN_CLAUDE.idle());
     }
 
     #[test]

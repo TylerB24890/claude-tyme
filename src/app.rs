@@ -28,6 +28,7 @@ pub struct App {
     home: PathBuf,
     palette: Palette,
     size: GridSize,
+    closing: Option<TabId>,
 }
 
 impl App {
@@ -59,6 +60,7 @@ impl App {
             home,
             palette: Palette::default(),
             size,
+            closing: None,
         })
     }
 
@@ -110,7 +112,7 @@ impl App {
                         self.active = id;
                     }
                 }
-                Shortcut::CloseTab => {}
+                Shortcut::CloseTab => self.request_close(ctx, self.active),
             }
         }
     }
@@ -128,7 +130,42 @@ impl App {
         }
     }
 
+    fn request_close(&mut self, ctx: &egui::Context, id: TabId) {
+        if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) {
+            self.close_tab(ctx, id);
+        } else {
+            self.closing = Some(id);
+        }
+    }
+
+    fn confirm_close(&mut self, ctx: &egui::Context, id: TabId) {
+        let response = egui::Modal::new(egui::Id::unique("close-confirm")).show(ctx, |ui| {
+            ui.label("Close this tab? Its running process will be stopped.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| (ui.button("Close").clicked(), ui.button("Cancel").clicked()))
+                .inner
+        });
+        let (close, cancel) = response.inner;
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if close || enter {
+            self.close_tab(ctx, id);
+        } else if cancel || response.should_close() {
+            self.closing = None;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_)
+                )
+            })
+        });
+    }
+
     fn close_tab(&mut self, ctx: &egui::Context, id: TabId) {
+        if self.closing == Some(id) {
+            self.closing = None;
+        }
         let next = self.layout.next_after_close(id);
         self.layout.remove(id);
         if let Some(tab) = self.tabs.remove(&id) {
@@ -149,9 +186,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_tabs(&ctx);
-        self.handle_shortcuts(&ctx);
-        if let Some(tab) = self.tabs.get_mut(&self.active) {
-            tab.route_input(&ctx);
+        if let Some(id) = self.closing {
+            self.confirm_close(&ctx, id);
+        } else {
+            self.handle_shortcuts(&ctx);
+            if let Some(tab) = self.tabs.get_mut(&self.active) {
+                tab.route_input(&ctx);
+            }
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
