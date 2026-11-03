@@ -1,8 +1,8 @@
 use alacritty_terminal::term::TermMode;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers};
 
-use crate::input::mode::{ClaudeBox, HideReason, Mode};
-use crate::terminal::keys::{encode_key, encode_text};
+use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
+use crate::terminal::keys::{encode_key, encode_paste, encode_text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
@@ -36,6 +36,79 @@ pub enum Shortcut {
     NewTab,
     CloseTab,
     SwitchTo(usize),
+}
+
+pub struct Frame {
+    pub mode: Mode,
+    pub routes: Vec<Route>,
+    pub held: Vec<Event>,
+    pub copy: bool,
+}
+
+/// egui applies box edits after routing, so input that follows a box edit waits for the next frame to see the box as it really is.
+pub fn route_frame(
+    events: &mut Vec<Event>,
+    mut mode: Mode,
+    state: BoxState,
+    term_mode: TermMode,
+    has_selection: bool,
+) -> Frame {
+    let mut routes = Vec::new();
+    let mut held = Vec::new();
+    let mut copy = false;
+    let mut box_edited = false;
+
+    events.retain(|event| {
+        if box_edited && matches!(event, Event::Key { .. } | Event::Text(_) | Event::Paste(_)) {
+            held.push(event.clone());
+            return false;
+        }
+        let input = match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => Input::Key {
+                key: *key,
+                mods: *modifiers,
+            },
+            Event::Text(text) => Input::Text(text.clone()),
+            Event::Copy if has_selection => {
+                copy = true;
+                return false;
+            }
+            Event::Paste(text) if !mode.box_active() => {
+                routes.push(Route::Pty(encode_paste(text, term_mode)));
+                return false;
+            }
+            Event::Paste(_) => {
+                box_edited = true;
+                return true;
+            }
+            _ => return true,
+        };
+
+        let box_was_active = mode.box_active();
+        let routed = route(mode, &input, state, term_mode);
+        mode = match routed {
+            Route::Toggle => mode.next(&ModeEvent::Toggle),
+            Route::Handoff(_) => mode.next(&ModeEvent::Handoff),
+            Route::EscToClaude => mode.next(&ModeEvent::EscWhileHidden),
+            _ => mode,
+        };
+        box_edited = routed == Route::Box;
+        let keep = box_edited || (routed == Route::Ignore && !box_was_active);
+        routes.push(routed);
+        keep
+    });
+
+    Frame {
+        mode,
+        routes,
+        held,
+        copy,
+    }
 }
 
 pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
@@ -135,7 +208,7 @@ mod tests {
     use super::*;
     use crate::input::mode::{ClaudeBox, HideReason, Mode};
     use alacritty_terminal::term::TermMode;
-    use eframe::egui::{Key, Modifiers};
+    use eframe::egui::{self, Key, Modifiers};
 
     const NONE: Modifiers = Modifiers::NONE;
     const CTRL: Modifiers = Modifiers::CTRL;
@@ -355,6 +428,72 @@ mod tests {
             route(SHELL_ON, &text("/"), EMPTY, TermMode::empty()),
             Route::Box
         );
+    }
+
+    fn press(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: NONE,
+        }
+    }
+
+    fn typed(text: &str) -> egui::Event {
+        egui::Event::Text(text.to_owned())
+    }
+
+    fn frame(mode: Mode, state: BoxState, events: Vec<egui::Event>) -> (Frame, Vec<egui::Event>) {
+        let mut events = events;
+        let frame = route_frame(&mut events, mode, state, TermMode::empty(), false);
+        (frame, events)
+    }
+
+    #[test]
+    fn slash_after_typing_in_one_frame_waits_for_the_box() {
+        let (frame, kept) = frame(VISIBLE, EMPTY, vec![typed("a"), typed("/")]);
+        assert_eq!(frame.routes, vec![Route::Box]);
+        assert_eq!(kept, vec![typed("a")]);
+        assert_eq!(frame.held, vec![typed("/")]);
+    }
+
+    #[test]
+    fn enter_after_typing_in_one_frame_waits_for_the_box() {
+        let (frame, kept) = frame(VISIBLE, EMPTY, vec![typed("x"), press(Key::Enter)]);
+        assert_eq!(frame.routes, vec![Route::Box]);
+        assert_eq!(kept, vec![typed("x")]);
+        assert_eq!(frame.held, vec![press(Key::Enter)]);
+    }
+
+    #[test]
+    fn paste_into_the_box_holds_later_input() {
+        let (frame, kept) = frame(
+            VISIBLE,
+            EMPTY,
+            vec![egui::Event::Paste("p".into()), typed("/")],
+        );
+        assert_eq!(kept, vec![egui::Event::Paste("p".into())]);
+        assert_eq!(frame.held, vec![typed("/")]);
+    }
+
+    #[test]
+    fn input_before_a_box_edit_is_routed_now() {
+        let (frame, kept) = frame(SHELL_ON, TYPED, vec![press(Key::Enter), typed("a")]);
+        assert_eq!(frame.routes, vec![Route::Submit, Route::Box]);
+        assert_eq!(kept, vec![typed("a")]);
+        assert!(frame.held.is_empty());
+    }
+
+    #[test]
+    fn hidden_box_holds_nothing() {
+        let (frame, kept) = frame(Mode::Running, EMPTY, vec![typed("a"), typed("b")]);
+        assert_eq!(
+            frame.routes,
+            vec![Route::Pty(b"a".to_vec()), Route::Pty(b"b".to_vec())]
+        );
+        assert!(kept.is_empty());
+        assert!(frame.held.is_empty());
     }
 
     #[test]

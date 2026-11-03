@@ -12,7 +12,7 @@ use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
-use crate::input::routing::{Input, Route, route};
+use crate::input::routing::{Route, route_frame};
 use crate::layout::TabId;
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
@@ -20,7 +20,7 @@ use crate::render::palette::Palette;
 use crate::render::sidebar::TabRow;
 use crate::render::theme::STATUS_COLOR;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
-use crate::terminal::keys::{claude_submit, encode_paste};
+use crate::terminal::keys::claude_submit;
 use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::Signal;
 
@@ -40,6 +40,7 @@ pub struct Tab {
     claude_history: History,
     claude_history_file: PathBuf,
     recalled: Option<String>,
+    held: Vec<egui::Event>,
     submit_pending: bool,
     names: HashSet<String>,
     cwd: PathBuf,
@@ -74,6 +75,7 @@ impl Tab {
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
             recalled: None,
+            held: Vec::new(),
             submit_pending: false,
             names: HashSet::new(),
             cwd: dir.to_path_buf(),
@@ -134,53 +136,30 @@ impl Tab {
         let term_mode = *self.session.emulator().term.mode();
         let state = self.input.state(ctx);
         let selection = self.grid.selection_text(&self.session);
-        let mut mode = self.mode;
-        let mut routes = Vec::new();
-        let mut copied = None;
+        let held = std::mem::take(&mut self.held);
 
-        ctx.input_mut(|i| {
-            i.events.retain(|event| {
-                let input = match event {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Input::Key {
-                        key: *key,
-                        mods: *modifiers,
-                    },
-                    egui::Event::Text(text) => Input::Text(text.clone()),
-                    egui::Event::Copy if selection.is_some() => {
-                        copied = selection.clone();
-                        return false;
-                    }
-                    egui::Event::Paste(text) if !mode.box_active() => {
-                        routes.push(Route::Pty(encode_paste(text, term_mode)));
-                        return false;
-                    }
-                    _ => return true,
-                };
-
-                let box_was_active = mode.box_active();
-                let routed = route(mode, &input, state, term_mode);
-                mode = match routed {
-                    Route::Toggle => mode.next(&ModeEvent::Toggle),
-                    Route::Handoff(_) => mode.next(&ModeEvent::Handoff),
-                    Route::EscToClaude => mode.next(&ModeEvent::EscWhileHidden),
-                    _ => mode,
-                };
-                let keep = routed == Route::Box || (routed == Route::Ignore && !box_was_active);
-                routes.push(routed);
-                keep
-            })
+        let frame = ctx.input_mut(|i| {
+            i.events.splice(0..0, held);
+            route_frame(
+                &mut i.events,
+                self.mode,
+                state,
+                term_mode,
+                selection.is_some(),
+            )
         });
 
-        self.mode = mode;
-        if let Some(text) = copied {
+        self.mode = frame.mode;
+        if frame.copy
+            && let Some(text) = selection
+        {
             ctx.copy_text(text);
         }
-        for routed in routes {
+        if !frame.held.is_empty() {
+            ctx.request_repaint();
+        }
+        self.held = frame.held;
+        for routed in frame.routes {
             self.apply(ctx, routed);
         }
     }
