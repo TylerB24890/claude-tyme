@@ -13,6 +13,7 @@ pub enum Token {
     Quoted,
     Variable,
     Operator,
+    Comment,
     Plain,
 }
 
@@ -32,6 +33,8 @@ pub fn tokenize(text: &str, is_known: &dyn Fn(&str) -> bool) -> Vec<(Range<usize
             (1, Token::Plain)
         } else if first.is_whitespace() {
             (whitespace_len(rest), Token::Plain)
+        } else if first == '#' {
+            (rest.find('\n').unwrap_or(rest.len()), Token::Comment)
         } else if let Some(operator) = OPERATORS.iter().find(|op| rest.starts_with(**op)) {
             command_position = COMMAND_SEPARATORS.contains(operator);
             (operator.len(), Token::Operator)
@@ -48,7 +51,7 @@ pub fn tokenize(text: &str, is_known: &dyn Fn(&str) -> bool) -> Vec<(Range<usize
                 Token::Plain
             } else if command_position {
                 command_position = false;
-                if is_known(word) {
+                if is_known(&word.replace('\\', "")) {
                     Token::Command
                 } else {
                     Token::UnknownCommand
@@ -95,6 +98,7 @@ fn color(token: Token) -> Color32 {
         Token::Quoted => Color32::from_rgb(0xe5, 0xe5, 0x10),
         Token::Variable => Color32::from_rgb(0xd6, 0x70, 0xd6),
         Token::Operator => Color32::from_rgb(0x29, 0xb8, 0xdb),
+        Token::Comment => Color32::from_rgb(0x7d, 0x83, 0x87),
         Token::Plain => Color32::from_rgb(0xd4, 0xd4, 0xd4),
     }
 }
@@ -107,12 +111,24 @@ fn whitespace_len(rest: &str) -> usize {
 }
 
 fn quoted_len(rest: &str, quote: char) -> usize {
-    rest[1..].find(quote).map_or(rest.len(), |end| end + 2)
+    let mut chars = rest.char_indices().skip(1);
+    while let Some((i, c)) = chars.next() {
+        if c == quote {
+            return i + 1;
+        }
+        if c == '\\' && quote == '"' {
+            chars.next();
+        }
+    }
+    rest.len()
 }
 
 fn variable_len(rest: &str) -> usize {
     if rest.starts_with("${") {
         return rest.find('}').map_or(rest.len(), |end| end + 1);
+    }
+    if rest.starts_with("$#") {
+        return 2;
     }
     let name: usize = rest[1..]
         .chars()
@@ -123,10 +139,15 @@ fn variable_len(rest: &str) -> usize {
 }
 
 fn word_len(rest: &str) -> usize {
-    rest.chars()
-        .take_while(|c| !c.is_whitespace() && !WORD_STOPS.contains(*c))
-        .map(char::len_utf8)
-        .sum()
+    let mut chars = rest.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c.is_whitespace() || WORD_STOPS.contains(c) {
+            return i;
+        }
+    }
+    rest.len()
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -223,6 +244,55 @@ mod tests {
         let text = "ls 🚀 -a\necho é";
         let tokens = tokenize(text, &|_| true);
         assert_eq!(tokens.first().unwrap().0.start, 0);
+        assert_eq!(tokens.last().unwrap().0.end, text.len());
+        assert!(
+            tokens
+                .windows(2)
+                .all(|pair| pair[0].0.end == pair[1].0.start)
+        );
+    }
+
+    #[test]
+    fn backslash_escapes_the_next_character() {
+        assert_eq!(
+            kinds("ls a\\ b\\|c"),
+            vec![("ls", Token::Command), ("a\\ b\\|c", Token::Plain)]
+        );
+        assert_eq!(
+            kinds("ls \"a\\\"b\" c"),
+            vec![
+                ("ls", Token::Command),
+                ("\"a\\\"b\"", Token::Quoted),
+                ("c", Token::Plain)
+            ]
+        );
+        assert_eq!(kinds("\\git"), vec![("\\git", Token::Command)]);
+    }
+
+    #[test]
+    fn hash_at_word_start_comments_to_end_of_line() {
+        assert_eq!(
+            kinds("ls # all files\ngit"),
+            vec![
+                ("ls", Token::Command),
+                ("# all files", Token::Comment),
+                ("git", Token::Command)
+            ]
+        );
+        assert_eq!(
+            kinds("ls a#b $#"),
+            vec![
+                ("ls", Token::Command),
+                ("a#b", Token::Plain),
+                ("$#", Token::Variable)
+            ]
+        );
+    }
+
+    #[test]
+    fn escaped_unicode_and_trailing_backslash_keep_ranges_whole() {
+        let text = "ls a\\é b\\";
+        let tokens = tokenize(text, &|_| true);
         assert_eq!(tokens.last().unwrap().0.end, text.len());
         assert!(
             tokens

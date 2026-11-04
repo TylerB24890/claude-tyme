@@ -48,6 +48,7 @@ pub struct Tab {
     submit_pending: bool,
     names: HashSet<String>,
     cwd: PathBuf,
+    home: PathBuf,
     repo: Option<RepoInfo>,
 }
 
@@ -85,6 +86,7 @@ impl Tab {
             submit_pending: false,
             names: HashSet::new(),
             cwd: dir.to_path_buf(),
+            home: home.to_path_buf(),
             repo: repo_info(dir),
         })
     }
@@ -183,10 +185,10 @@ impl Tab {
                 return;
             }
             let font = fonts.regular.clone();
-            let (names, cwd) = (&self.names, &self.cwd);
+            let (names, cwd, home) = (&self.names, &self.cwd, &self.home);
             let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                 let text = buffer.as_str();
-                let tokens = tokenize(text, &|word| is_known(names, cwd, word));
+                let tokens = tokenize(text, &|word| is_known(names, cwd, home, word));
                 ui.fonts_mut(|f| f.layout_job(layout_job(text, &tokens, font.clone(), wrap_width)))
             };
             self.input
@@ -358,8 +360,15 @@ pub fn project_name(dir: &Path, repo_root: Option<&Path>, home: &Path) -> String
     dir_label(repo_root.unwrap_or(dir), home)
 }
 
-fn is_known(names: &HashSet<String>, cwd: &Path, word: &str) -> bool {
-    names.contains(word) || (word.contains('/') && cwd.join(word).exists())
+fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> bool {
+    if names.contains(word) {
+        return true;
+    }
+    let path = match word.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => cwd.join(word),
+    };
+    word.contains('/') && path.exists()
 }
 
 #[cfg(test)]
@@ -386,6 +395,16 @@ mod tests {
             "proj"
         );
         assert_eq!(project_name(Path::new("/tmp/x"), None, home), "x");
+    }
+
+    #[test]
+    fn is_known_expands_tilde_paths() {
+        let home = std::env::temp_dir().join(format!("tyme-known-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(home.join("bin/tool"), "").unwrap();
+        let names = HashSet::new();
+        assert!(is_known(&names, Path::new("/"), &home, "~/bin/tool"));
+        assert!(!is_known(&names, Path::new("/"), &home, "~/bin/missing"));
     }
 
     #[test]
