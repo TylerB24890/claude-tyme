@@ -147,6 +147,18 @@ fn submit_multiline_command_runs_once() {
 }
 
 #[test]
+fn unclosed_quote_continues_on_the_next_submit() {
+    let mut shell = TestShell::start("unclosed", "");
+    shell.submit("echo \"abc");
+    shell.wait_for(|s| *s == Signal::Submitted);
+    shell.submit("def\"");
+    shell.wait_for(|s| *s == Signal::Prompt);
+    assert!(shell.screen().contains("\nabc "));
+    assert!(shell.screen().contains("\ndef "));
+    assert_eq!(shell.prompts(), 2);
+}
+
+#[test]
 fn submit_replaces_typed_ahead_text() {
     let shell = TestShell::start("typeahead", "");
     shell.session.write(b"garbage".to_vec());
