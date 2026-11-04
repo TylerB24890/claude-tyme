@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
@@ -213,8 +214,8 @@ impl Tab {
         self.grid.fit(&mut self.session, size);
     }
 
-    pub fn close(self) {
-        self.session.close();
+    pub fn close(self) -> JoinHandle<()> {
+        self.session.close()
     }
 
     pub fn clear_selection(&mut self) {

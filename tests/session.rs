@@ -79,6 +79,15 @@ fn signals_reach_session() {
 }
 
 #[test]
+fn close_kills_a_child_that_ignores_sighup() {
+    let session = spawn("/bin/sh", &["-c", "trap '' HUP; sleep 60"]);
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    session.close().join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn close_returns_without_waiting_for_the_child() {
     let session = spawn("/bin/sh", &["-c", "trap '' HUP; sleep 5"]);
     std::thread::sleep(Duration::from_millis(200));

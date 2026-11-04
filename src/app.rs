@@ -229,6 +229,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        let closing: Vec<_> = self.tabs.drain().map(|(_, tab)| tab.close()).collect();
+        for handle in closing {
+            let _ = handle.join();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_tabs(&ctx);

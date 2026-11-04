@@ -19,24 +19,42 @@ pub struct ShellPaths {
     pub session_dir: PathBuf,
 }
 
+impl Drop for ShellPaths {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.session_dir);
+    }
+}
+
 pub fn install(base: &Path) -> io::Result<ShellPaths> {
     let zsh_dir = base.join("zsh");
     fs::create_dir_all(&zsh_dir)?;
-    fs::write(zsh_dir.join(".zshenv"), ZSHENV)?;
-    fs::write(zsh_dir.join("integration.zsh"), INTEGRATION)?;
-
-    let count = SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("tyme-term-{}-{count}", std::process::id());
-    let session_dir = std::env::temp_dir().join(name);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&session_dir)?;
+    write_atomic(&zsh_dir.join(".zshenv"), ZSHENV)?;
+    write_atomic(&zsh_dir.join("integration.zsh"), INTEGRATION)?;
 
     Ok(ShellPaths {
         zsh_dir,
-        session_dir,
+        session_dir: create_session_dir(&std::env::temp_dir())?,
     })
+}
+
+/// A zsh starting in another tab may be reading this file, so it is replaced by a rename instead of rewritten in place.
+fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&temp, contents)?;
+    fs::rename(&temp, path)
+}
+
+/// Creating the folder ourselves, never reusing one that exists, guarantees we own it.
+fn create_session_dir(temp: &Path) -> io::Result<PathBuf> {
+    loop {
+        let count = SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
+        let dir = temp.join(format!("tyme-term-{}-{count}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn tty_options(
@@ -119,6 +137,36 @@ mod tests {
         );
         assert_eq!(env_with(&[("LANG", "fr_FR.UTF-8")]).get("LANG"), None);
         assert_eq!(env_with(&[("LC_ALL", "C.UTF-8")]).get("LANG"), None);
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("tyme-si-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn dropping_paths_removes_the_session_dir() {
+        let paths = install(&fixture("drop")).unwrap();
+        let dir = paths.session_dir.clone();
+        assert!(dir.is_dir());
+        drop(paths);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn existing_session_dir_is_never_reused() {
+        let temp = fixture("reuse");
+        let next = SESSION_COUNT.load(Ordering::Relaxed);
+        let taken: Vec<PathBuf> = (next..next + 3)
+            .map(|count| temp.join(format!("tyme-term-{}-{count}", std::process::id())))
+            .collect();
+        for dir in &taken {
+            fs::create_dir(dir).unwrap();
+        }
+        let created = create_session_dir(&temp).unwrap();
+        assert!(!taken.contains(&created));
     }
 
     #[test]

@@ -4,8 +4,8 @@ use std::ops::DerefMut;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
-use std::time::Instant;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
@@ -17,6 +17,9 @@ use alacritty_terminal::vte::ansi::Processor;
 use crate::terminal::signals::{Signal, SignalScanner};
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+const KILL_AFTER: Duration = Duration::from_secs(2);
+const EXIT_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GridSize {
@@ -109,9 +112,21 @@ impl Session {
         })
     }
 
-    /// Dropping a `Pty` waits for the child to exit, which a process that ignores SIGHUP never does.
-    pub fn close(self) {
-        thread::spawn(move || drop(self));
+    /// Dropping a `Pty` waits for the child to exit, which a process that ignores SIGHUP never does, so it gets SIGKILL after a grace period.
+    pub fn close(self) -> JoinHandle<()> {
+        thread::spawn(move || {
+            let pid = self.pty.child().id() as libc::pid_t;
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+            let deadline = Instant::now() + KILL_AFTER;
+            while !exited(pid) {
+                if Instant::now() >= deadline {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    break;
+                }
+                thread::sleep(EXIT_POLL);
+            }
+            drop(self);
+        })
     }
 
     pub fn write(&self, bytes: Vec<u8>) {
@@ -183,6 +198,14 @@ fn write_loop(mut file: File, input: Receiver<Vec<u8>>) {
             break;
         }
     }
+}
+
+/// WNOWAIT leaves the child unreaped, so its pid can't be reused before `Pty`'s own wait.
+fn exited(pid: libc::pid_t) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+    result != 0 || info.si_pid != 0
 }
 
 /// alacritty_terminal opens the PTY non-blocking; our reader and writer threads block instead.
