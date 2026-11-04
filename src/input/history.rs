@@ -163,18 +163,11 @@ mod tests {
         );
     }
 
+    /// zsh writes "é" (c3 a9) raw but metafies the 9f and 9a bytes of "🚀" (f0 9f 9a 80).
     #[test]
     fn zsh_history_unmetafies_utf8() {
-        let mut raw = b": 1:0;echo ".to_vec();
-        for byte in "é".as_bytes() {
-            if *byte >= 0x83 {
-                raw.extend([0x83, byte ^ 0x20]);
-            } else {
-                raw.push(*byte);
-            }
-        }
-        raw.push(b'\n');
-        assert_eq!(parse_zsh_history(&raw), vec!["echo é"]);
+        let raw = b": 1:0;echo \xc3\xa9 \xf0\x83\xbf\x83\xba\x80\n";
+        assert_eq!(parse_zsh_history(raw), vec!["echo é 🚀"]);
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     let cleaned: String = text
         .replace("\x1b[201~", "")
         .replace("\r\n", "\n")
+        .replace('\r', "\n")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .map(|c| if c == '\n' { '\r' } else { c })
@@ -167,6 +168,11 @@ mod tests {
     #[test]
     fn paste_plain() {
         assert_eq!(encode_paste("a\r\nb", TermMode::empty()), b"a\rb");
+    }
+
+    #[test]
+    fn paste_keeps_lone_carriage_return_as_line_break() {
+        assert_eq!(encode_paste("a\rb", TermMode::empty()), b"a\rb");
     }
 
     #[test]

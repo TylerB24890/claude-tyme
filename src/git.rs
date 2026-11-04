@@ -28,7 +28,8 @@ pub fn parse_head(contents: &str) -> Option<String> {
     if let Some(branch) = contents.strip_prefix("ref: refs/heads/") {
         return Some(branch.to_owned());
     }
-    let is_hash = contents.len() == 40 && contents.chars().all(|c| c.is_ascii_hexdigit());
+    let is_hash =
+        matches!(contents.len(), 40 | 64) && contents.chars().all(|c| c.is_ascii_hexdigit());
     is_hash.then(|| contents[..7].to_owned())
 }
 
@@ -60,6 +61,14 @@ mod tests {
         assert_eq!(
             parse_head("0123456789abcdef0123456789abcdef01234567\n"),
             Some("0123456".into())
+        );
+    }
+
+    #[test]
+    fn detached_head_in_sha256_repo_shows_short_hash() {
+        assert_eq!(
+            parse_head(&format!("{}\n", "ab".repeat(32))),
+            Some("abababa".into())
         );
     }
 
