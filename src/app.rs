@@ -128,7 +128,7 @@ impl App {
         match action {
             SidebarAction::Activate(id) => self.activate(id),
             SidebarAction::Toggle(id) => self.selection.toggle(id),
-            SidebarAction::Extend(id) => self.selection.extend(id, &self.layout.order()),
+            SidebarAction::Extend(id) => self.selection.extend(id, &self.layout.visible_order()),
             SidebarAction::NewTab => self.new_tab(ctx, self.active_dir(), Place::End),
             SidebarAction::NewGroup => {
                 self.layout.new_group();
@@ -143,7 +143,7 @@ impl App {
                 self.new_tab(ctx, dir, Place::IntoGroup(group));
             }
             SidebarAction::CreateGroup(id) => {
-                let tabs = self.selection.targets(id, &self.layout.order());
+                let tabs = self.selection.targets(id, &self.layout.visible_order());
                 self.layout.create_group(&tabs);
             }
             SidebarAction::Ungroup(id) => self.layout.ungroup(id),
@@ -157,6 +157,7 @@ impl App {
 
     fn activate(&mut self, id: TabId) {
         self.active = id;
+        self.layout.reveal(id);
         self.selection.click(id);
     }
 

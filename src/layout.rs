@@ -96,6 +96,24 @@ impl Layout {
         order
     }
 
+    pub fn visible_order(&self) -> Vec<TabId> {
+        let mut order = Vec::new();
+        for item in &self.items {
+            match item {
+                Item::Tab(tab) => order.push(*tab),
+                Item::Group(group) if !group.collapsed => order.extend(&group.tabs),
+                Item::Group(_) => {}
+            }
+        }
+        order
+    }
+
+    pub fn reveal(&mut self, tab: TabId) {
+        if let Some(group) = self.group_of(tab).and_then(|id| self.group_mut(id)) {
+            group.collapsed = false;
+        }
+    }
+
     pub fn nth(&self, n: usize) -> Option<TabId> {
         self.order().get(n.checked_sub(1)?).copied()
     }
@@ -286,6 +304,27 @@ mod tests {
         l.create_group(&[t[1], t[2]]);
         assert_eq!(shape(&l), "1 [2 3] 4");
         assert_eq!(l.order(), t);
+    }
+
+    #[test]
+    fn visible_order_skips_collapsed_groups() {
+        let (mut l, t) = setup(4);
+        let g = l.create_group(&[t[1], t[2]]).unwrap();
+        l.toggle_collapsed(g);
+        assert_eq!(l.visible_order(), vec![t[0], t[3]]);
+        l.toggle_collapsed(g);
+        assert_eq!(l.visible_order(), t);
+    }
+
+    #[test]
+    fn reveal_expands_the_tabs_group() {
+        let (mut l, t) = setup(3);
+        let g = l.create_group(&[t[1]]).unwrap();
+        l.toggle_collapsed(g);
+        l.reveal(t[0]);
+        assert!(l.group(g).unwrap().collapsed);
+        l.reveal(t[1]);
+        assert!(!l.group(g).unwrap().collapsed);
     }
 
     #[test]

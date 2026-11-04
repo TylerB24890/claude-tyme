@@ -12,6 +12,7 @@ const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
 const CLOSE_SIZE: f32 = 16.0;
+const TRAILING: f32 = 16.0;
 const EMPTY_MIN_HEIGHT: f32 = 40.0;
 const PULSE_FRAME: Duration = Duration::from_millis(50);
 
@@ -117,7 +118,7 @@ fn tab_entry(
         actions.push(SidebarAction::Close(id));
     }
     response.dnd_set_drag_payload(Dragged::Tab(id));
-    tab_drop(ui, &response, id, actions);
+    tab_drop(ui, &response, id, grouped, actions);
     if response.clicked() {
         let mods = ui.input(|i| i.modifiers);
         actions.push(if mods.command {
@@ -192,16 +193,30 @@ fn group_entry(
         .vline(x, rect.y_range(), Stroke::new(1.0, BORDER));
 }
 
-fn tab_drop(ui: &egui::Ui, response: &egui::Response, id: TabId, actions: &mut Vec<SidebarAction>) {
+/// A group dropped on a tab inside another group would land before that whole group, so grouped tabs refuse group drops.
+fn tab_drop(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    id: TabId,
+    grouped: bool,
+    actions: &mut Vec<SidebarAction>,
+) {
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
+    let accepts = |dragged: &Dragged| !(grouped && matches!(dragged, Dragged::Group(_)));
     let rect = response.rect;
     let before = pointer.y < rect.center().y;
-    if response.dnd_hover_payload::<Dragged>().is_some() {
+    if response
+        .dnd_hover_payload::<Dragged>()
+        .is_some_and(|dragged| accepts(&dragged))
+    {
         drop_line(ui, rect, if before { rect.top() } else { rect.bottom() });
     }
-    if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
+    if let Some(dragged) = response
+        .dnd_release_payload::<Dragged>()
+        .filter(|dragged| accepts(dragged))
+    {
         let place = if before {
             Place::BeforeTab(id)
         } else {
@@ -211,29 +226,32 @@ fn tab_drop(ui: &egui::Ui, response: &egui::Response, id: TabId, actions: &mut V
     }
 }
 
+/// A tab dropped on the top half of a group header lands before the group, and on the bottom half inside it.
 fn group_drop(
     ui: &egui::Ui,
     response: &egui::Response,
     id: GroupId,
     actions: &mut Vec<SidebarAction>,
 ) {
+    let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let rect = response.rect;
+    let into =
+        |dragged: &Dragged| matches!(dragged, Dragged::Tab(_)) && pointer.y >= rect.center().y;
     if let Some(dragged) = response.dnd_hover_payload::<Dragged>() {
-        match *dragged {
-            Dragged::Tab(_) => {
-                ui.painter().rect_stroke(
-                    response.rect,
-                    6,
-                    Stroke::new(1.5, ACCENT),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            Dragged::Group(_) => drop_line(ui, response.rect, response.rect.top()),
+        if into(&dragged) {
+            ui.painter()
+                .rect_stroke(rect, 6, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+        } else {
+            drop_line(ui, rect, rect.top());
         }
     }
     if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
-        let place = match *dragged {
-            Dragged::Tab(_) => Place::IntoGroup(id),
-            Dragged::Group(_) => Place::BeforeGroup(id),
+        let place = if into(&dragged) {
+            Place::IntoGroup(id)
+        } else {
+            Place::BeforeGroup(id)
         };
         actions.push(moved(*dragged, place));
     }
@@ -253,7 +271,8 @@ fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
-                ui.label(RichText::new(name).size(14.0).color(TEXT));
+                ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
+                ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
             });
         })
         .response
@@ -310,10 +329,17 @@ pub fn tab_row(
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon).monospace().color(color));
                 ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(&row.label).size(14.0).color(TEXT));
+                    ui.add(
+                        egui::Label::new(RichText::new(&row.label).size(14.0).color(TEXT))
+                            .truncate(),
+                    );
                     if let Some(branch) = &row.branch {
-                        ui.label(RichText::new(branch).size(12.0).color(STATUS_COLOR));
+                        ui.add(
+                            egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
+                                .truncate(),
+                        );
                     }
                 });
             });
