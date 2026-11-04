@@ -105,4 +105,35 @@ impl InputBox {
     pub fn text(&self) -> &str {
         &self.text
     }
+
+    /// Clears undo too, so undo can't bring the other draft back.
+    pub fn swap(&mut self, ctx: &egui::Context, parked: &mut String) {
+        let text = std::mem::replace(parked, self.take());
+        self.set_text(ctx, text);
+        let mut state = TextEditState::load(ctx, self.id).unwrap_or_default();
+        state.clear_undoer();
+        state.store(ctx, self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_exchanges_drafts_and_puts_the_cursor_at_the_end() {
+        let ctx = egui::Context::default();
+        let mut input = InputBox::new(Id::unique("swap"));
+        input.set_text(&ctx, "ls".to_owned());
+        let mut parked = "héllo".to_owned();
+
+        input.swap(&ctx, &mut parked);
+
+        assert_eq!(input.text(), "héllo");
+        assert_eq!(parked, "ls");
+        let cursor = TextEditState::load(&ctx, input.id)
+            .and_then(|state| state.cursor.char_range())
+            .unwrap();
+        assert_eq!(cursor.primary, CCursor::new(5));
+    }
 }

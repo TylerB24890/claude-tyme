@@ -37,6 +37,7 @@ pub struct Tab {
     paths: ShellPaths,
     grid: GridView,
     input: InputBox,
+    parked: String,
     mode: Mode,
     shell_history: History,
     claude_history: History,
@@ -73,6 +74,7 @@ impl Tab {
             paths,
             grid: GridView::default(),
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
+            parked: String::new(),
             mode: Mode::Starting,
             shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
@@ -126,7 +128,14 @@ impl Tab {
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
-        if !was_claude && matches!(self.mode, Mode::Claude(_)) {
+        let is_claude = matches!(self.mode, Mode::Claude(_));
+        if was_claude != is_claude {
+            self.input.swap(ctx, &mut self.parked);
+            self.shell_history.reset();
+            self.claude_history.reset();
+            self.recalled = None;
+        }
+        if !was_claude && is_claude {
             self.load_claude_history();
         }
         if let Ok(entries) = self.shell_history_load.try_recv() {
