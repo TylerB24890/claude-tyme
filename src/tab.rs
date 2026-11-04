@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
@@ -40,6 +41,8 @@ pub struct Tab {
     shell_history: History,
     claude_history: History,
     claude_history_file: PathBuf,
+    shell_history_load: Receiver<Vec<String>>,
+    claude_history_load: Receiver<Vec<String>>,
     recalled: Option<String>,
     held: Vec<egui::Event>,
     submit_pending: bool,
@@ -57,13 +60,11 @@ impl Tab {
         size: GridSize,
     ) -> io::Result<Tab> {
         let ctx = ctx.clone();
+        let dir = start_dir(dir, home);
         let parent_env = std::env::vars().collect();
         let paths =
             shell_integration::install(&home.join("Library/Application Support/tyme-term"))?;
         let options = tty_options(&paths, &parent_env, dir);
-        let shell_history = std::fs::read(home.join(".zsh_history"))
-            .map(|bytes| parse_zsh_history(&bytes))
-            .unwrap_or_default();
         let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
 
         Ok(Tab {
@@ -72,9 +73,13 @@ impl Tab {
             grid: GridView::default(),
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
             mode: Mode::Starting,
-            shell_history: History::new(shell_history),
+            shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
+            shell_history_load: load_history(home.join(".zsh_history"), |bytes| {
+                parse_zsh_history(&bytes)
+            }),
+            claude_history_load: mpsc::channel().1,
             recalled: None,
             held: Vec::new(),
             submit_pending: false,
@@ -121,6 +126,12 @@ impl Tab {
         }
         if !was_claude && matches!(self.mode, Mode::Claude(_)) {
             self.load_claude_history();
+        }
+        if let Ok(entries) = self.shell_history_load.try_recv() {
+            self.shell_history = History::new(entries);
+        }
+        if let Ok(entries) = self.claude_history_load.try_recv() {
+            self.claude_history = History::new(entries);
         }
         tab_events
     }
@@ -303,11 +314,10 @@ impl Tab {
     }
 
     fn load_claude_history(&mut self) {
-        self.claude_history = History::new(
-            std::fs::read_to_string(&self.claude_history_file)
-                .map(|text| parse_claude_history(&text, &self.cwd))
-                .unwrap_or_default(),
-        );
+        let cwd = self.cwd.clone();
+        self.claude_history_load = load_history(self.claude_history_file.clone(), move |bytes| {
+            parse_claude_history(&String::from_utf8_lossy(&bytes), &cwd)
+        });
     }
 
     fn write_input(&mut self, bytes: Vec<u8>) {
@@ -324,6 +334,24 @@ pub fn dir_label(dir: &Path, home: &Path) -> String {
         || "/".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// A tab can't start in a folder that has been deleted, so it starts in home instead.
+fn start_dir<'a>(dir: &'a Path, home: &'a Path) -> &'a Path {
+    if dir.is_dir() { dir } else { home }
+}
+
+/// History files can be large, so they are read and parsed off the UI thread.
+fn load_history(
+    path: PathBuf,
+    parse: impl FnOnce(Vec<u8>) -> Vec<String> + Send + 'static,
+) -> Receiver<Vec<String>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let entries = std::fs::read(&path).map(parse).unwrap_or_default();
+        let _ = sender.send(entries);
+    });
+    receiver
 }
 
 pub fn project_name(dir: &Path, repo_root: Option<&Path>, home: &Path) -> String {
@@ -358,5 +386,28 @@ mod tests {
             "proj"
         );
         assert_eq!(project_name(Path::new("/tmp/x"), None, home), "x");
+    }
+
+    #[test]
+    fn start_dir_falls_back_to_home_when_dir_is_gone() {
+        let home = std::env::temp_dir();
+        let gone = home.join("tyme-term-no-such-dir");
+        assert_eq!(start_dir(&gone, &home), home.as_path());
+        assert_eq!(start_dir(&home, Path::new("/")), home.as_path());
+    }
+
+    #[test]
+    fn load_history_parses_the_file() {
+        let path = std::env::temp_dir().join(format!("tyme-hist-{}", std::process::id()));
+        std::fs::write(&path, "ls\npwd\n").unwrap();
+        let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
+        assert_eq!(entries.recv().unwrap(), vec!["ls", "pwd"]);
+    }
+
+    #[test]
+    fn load_history_of_a_missing_file_is_empty() {
+        let path = std::env::temp_dir().join("tyme-term-no-such-history");
+        let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
+        assert!(entries.recv().unwrap().is_empty());
     }
 }
