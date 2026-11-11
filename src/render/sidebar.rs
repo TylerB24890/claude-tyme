@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use eframe::egui::text::CCursorRange;
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
@@ -24,7 +26,12 @@ pub struct TabRow {
     pub waiting: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rename {
+    group: GroupId,
+    text: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub enum SidebarAction {
     Activate(TabId),
     Toggle(TabId),
@@ -36,6 +43,7 @@ pub enum SidebarAction {
     Ungroup(TabId),
     Close(TabId),
     RemoveGroup(GroupId),
+    RenameGroup(GroupId, String),
     ToggleCollapsed(GroupId),
     MoveTab(TabId, Place),
     MoveGroup(GroupId, Place),
@@ -60,6 +68,7 @@ pub fn show(
     rows: &HashMap<TabId, TabRow>,
     active: TabId,
     selection: &Selection,
+    renaming: &mut Option<Rename>,
 ) -> Vec<SidebarAction> {
     header(ui);
     let mut actions = Vec::new();
@@ -72,7 +81,7 @@ pub fn show(
                         tab_entry(ui, *id, rows, active, selection, false, &mut actions)
                     }
                     Item::Group(group) => {
-                        group_entry(ui, group, rows, active, selection, &mut actions)
+                        group_entry(ui, group, rows, active, selection, renaming, &mut actions)
                     }
                 }
             }
@@ -148,13 +157,49 @@ fn group_entry(
     rows: &HashMap<TabId, TabRow>,
     active: TabId,
     selection: &Selection,
+    renaming: &mut Option<Rename>,
     actions: &mut Vec<SidebarAction>,
 ) {
-    let name = group
-        .tabs
-        .first()
-        .and_then(|tab| rows.get(tab))
-        .map_or("New group", |row| row.project.as_str());
+    if renaming
+        .as_ref()
+        .is_some_and(|rename| rename.group == group.id)
+    {
+        rename_row(ui, group.collapsed, renaming, actions);
+    } else {
+        group_header(ui, group, rows, active, renaming, actions);
+    }
+    if group.collapsed || group.tabs.is_empty() {
+        return;
+    }
+    let tabs = ui.horizontal(|ui| {
+        ui.add_space(GROUP_INDENT);
+        ui.vertical(|ui| {
+            for tab in &group.tabs {
+                tab_entry(ui, *tab, rows, active, selection, true, actions);
+            }
+        });
+    });
+    let rect = tabs.response.rect;
+    let x = rect.left() + GROUP_INDENT / 2.0;
+    ui.painter()
+        .vline(x, rect.y_range(), Stroke::new(1.0, BORDER));
+}
+
+fn group_header(
+    ui: &mut egui::Ui,
+    group: &Group,
+    rows: &HashMap<TabId, TabRow>,
+    active: TabId,
+    renaming: &mut Option<Rename>,
+    actions: &mut Vec<SidebarAction>,
+) {
+    let name = group.name.as_deref().unwrap_or_else(|| {
+        group
+            .tabs
+            .first()
+            .and_then(|tab| rows.get(tab))
+            .map_or("New group", |row| row.project.as_str())
+    });
     let response = group_row(ui, name, group.collapsed);
     response.dnd_set_drag_payload(Dragged::Group(group.id));
     group_drop(ui, &response, group.id, actions);
@@ -172,25 +217,62 @@ fn group_entry(
         if ui.button("New tab in group").clicked() {
             actions.push(SidebarAction::NewTabInGroup(group.id));
         }
+        if ui.button("Rename group").clicked() {
+            *renaming = Some(Rename {
+                group: group.id,
+                text: name.to_owned(),
+            });
+        }
         if ui.button("Remove group").clicked() {
             actions.push(SidebarAction::RemoveGroup(group.id));
         }
     });
-    if group.collapsed || group.tabs.is_empty() {
+}
+
+/// Focus never leaves on a click elsewhere (surrender_focus_on is Never), so a click away is caught here and saves.
+fn rename_row(
+    ui: &mut egui::Ui,
+    collapsed: bool,
+    renaming: &mut Option<Rename>,
+    actions: &mut Vec<SidebarAction>,
+) {
+    let Some(rename) = renaming.as_mut() else {
         return;
+    };
+    let id = egui::Id::unique(("rename-group", rename.group.0));
+    let edit = egui::Frame::NONE
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(6, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                chevron(ui, collapsed);
+                ui.add(
+                    egui::TextEdit::singleline(&mut rename.text)
+                        .id(id)
+                        .font(egui::FontId::proportional(14.0))
+                        .text_color(TEXT)
+                        .desired_width(f32::INFINITY),
+                )
+            })
+            .inner
+        })
+        .inner;
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if edit.lost_focus() && escape {
+        *renaming = None;
+    } else if edit.lost_focus() || edit.clicked_elsewhere() {
+        if let Some(rename) = renaming.take() {
+            actions.push(SidebarAction::RenameGroup(rename.group, rename.text));
+        }
+    } else if !edit.has_focus() {
+        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::select_all_str(&rename.text)));
+        state.store(ui.ctx(), id);
+        edit.request_focus();
     }
-    let tabs = ui.horizontal(|ui| {
-        ui.add_space(GROUP_INDENT);
-        ui.vertical(|ui| {
-            for tab in &group.tabs {
-                tab_entry(ui, *tab, rows, active, selection, true, actions);
-            }
-        });
-    });
-    let rect = tabs.response.rect;
-    let x = rect.left() + GROUP_INDENT / 2.0;
-    ui.painter()
-        .vline(x, rect.y_range(), Stroke::new(1.0, BORDER));
 }
 
 /// A group dropped on a tab inside another group would land before that whole group, so grouped tabs refuse group drops.
@@ -262,15 +344,19 @@ fn drop_line(ui: &egui::Ui, rect: egui::Rect, y: f32) {
         .hline(rect.x_range(), y, Stroke::new(2.0, ACCENT));
 }
 
-fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
+fn chevron(ui: &mut egui::Ui, collapsed: bool) {
     let chevron = if collapsed { "▸" } else { "▾" };
+    ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
+}
+
+fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
     egui::Frame::NONE
         .corner_radius(6)
         .inner_margin(Margin::symmetric(6, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
+                chevron(ui, collapsed);
                 ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
                 ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
             });

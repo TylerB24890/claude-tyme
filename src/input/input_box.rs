@@ -84,7 +84,7 @@ impl InputBox {
             .stick_to_bottom(true)
             .show(ui, |ui| edit.show(ui))
             .inner;
-        if !output.response.has_focus() {
+        if ui.memory(|m| m.focused().is_none()) {
             output.response.request_focus();
         }
         self.galley = Some(output.galley);

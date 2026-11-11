@@ -8,7 +8,7 @@ use crate::layout::{Layout, Place, TabId};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
-use crate::render::sidebar::{self, SidebarAction};
+use crate::render::sidebar::{self, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
 use crate::selection::Selection;
 use crate::tab::{Tab, TabEvent};
@@ -31,6 +31,7 @@ pub struct App {
     size: GridSize,
     closing: Option<TabId>,
     selection: Selection,
+    renaming: Option<Rename>,
 }
 
 impl App {
@@ -66,6 +67,7 @@ impl App {
             size,
             closing: None,
             selection,
+            renaming: None,
         })
     }
 
@@ -149,6 +151,7 @@ impl App {
             SidebarAction::Ungroup(id) => self.layout.ungroup(id),
             SidebarAction::Close(id) => self.request_close(ctx, id),
             SidebarAction::RemoveGroup(group) => self.layout.remove_group(group),
+            SidebarAction::RenameGroup(group, name) => self.layout.rename_group(group, &name),
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
             SidebarAction::MoveTab(id, place) => self.layout.move_tab(id, place),
             SidebarAction::MoveGroup(group, place) => self.layout.move_group(group, place),
@@ -242,7 +245,7 @@ impl eframe::App for App {
         self.update_tabs(&ctx);
         if let Some(id) = self.closing {
             self.confirm_close(&ctx, id);
-        } else {
+        } else if self.renaming.is_none() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
@@ -265,7 +268,14 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ui, |ui| {
-                sidebar::show(ui, &self.layout, &rows, self.active, &self.selection)
+                sidebar::show(
+                    ui,
+                    &self.layout,
+                    &rows,
+                    self.active,
+                    &self.selection,
+                    &mut self.renaming,
+                )
             })
             .inner;
         for action in actions {

@@ -8,6 +8,7 @@ pub struct Group {
     pub id: GroupId,
     pub tabs: Vec<TabId>,
     pub collapsed: bool,
+    pub name: Option<String>,
 }
 
 pub enum Item {
@@ -141,6 +142,13 @@ impl Layout {
         }
     }
 
+    pub fn rename_group(&mut self, id: GroupId, name: &str) {
+        if let Some(group) = self.group_mut(id) {
+            let name = name.trim();
+            group.name = (!name.is_empty()).then(|| name.to_owned());
+        }
+    }
+
     pub fn create_group(&mut self, tabs: &[TabId]) -> Option<GroupId> {
         let members: Vec<TabId> = self
             .order()
@@ -261,6 +269,7 @@ fn empty_group(id: GroupId) -> Item {
         id,
         tabs: Vec::new(),
         collapsed: false,
+        name: None,
     })
 }
 
