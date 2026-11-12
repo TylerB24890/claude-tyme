@@ -93,34 +93,63 @@ impl InputBox {
         {
             self.set_selection(ui.ctx(), selection);
         }
-        output.response.context_menu(|ui| {
-            let selected = self
-                .selection(ui.ctx())
-                .map_or("", |range| range.slice_str(&self.text));
-            if ui
-                .add_enabled(!selected.is_empty(), Button::new("Cut"))
-                .clicked()
-            {
-                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut);
-            }
-            if ui
-                .add_enabled(!selected.is_empty(), Button::new("Copy"))
-                .clicked()
-            {
-                ui.ctx().copy_text(selected.to_owned());
-            }
-            if ui.button("Paste").clicked() {
-                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
-            }
-            ui.separator();
-            if ui
-                .add_enabled(!self.text.is_empty(), Button::new("Select All"))
-                .clicked()
-            {
-                self.set_selection(ui.ctx(), Some(CCursorRange::select_all_str(&self.text)));
-            }
-        });
+        output.response.context_menu(|ui| self.menu(ui));
         self.galley = Some(output.galley);
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        let mut state = TextEditState::load(ui.ctx(), self.id).unwrap_or_default();
+        let current = (
+            state.cursor.char_range().unwrap_or_default(),
+            self.text.clone(),
+        );
+        let mut undoer = state.undoer();
+        let undo = ui
+            .add_enabled(undoer.has_undo(&current), Button::new("Undo"))
+            .clicked();
+        let redo = ui
+            .add_enabled(undoer.has_redo(&current), Button::new("Redo"))
+            .clicked();
+        let restored = if undo {
+            undoer.undo(&current)
+        } else if redo {
+            undoer.redo(&current)
+        } else {
+            None
+        };
+        if let Some((range, text)) = restored.cloned() {
+            self.text = text;
+            state.cursor.set_char_range(Some(range));
+            state.set_undoer(undoer);
+            state.store(ui.ctx(), self.id);
+        }
+        ui.separator();
+
+        let selected = self
+            .selection(ui.ctx())
+            .map_or("", |range| range.slice_str(&self.text));
+        if ui
+            .add_enabled(!selected.is_empty(), Button::new("Cut"))
+            .clicked()
+        {
+            ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut);
+        }
+        if ui
+            .add_enabled(!selected.is_empty(), Button::new("Copy"))
+            .clicked()
+        {
+            ui.ctx().copy_text(selected.to_owned());
+        }
+        if ui.button("Paste").clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
+        ui.separator();
+        if ui
+            .add_enabled(!self.text.is_empty(), Button::new("Select All"))
+            .clicked()
+        {
+            self.set_selection(ui.ctx(), Some(CCursorRange::select_all_str(&self.text)));
+        }
     }
 
     pub fn take(&mut self) -> String {
