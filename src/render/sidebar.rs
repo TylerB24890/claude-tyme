@@ -218,7 +218,8 @@ fn group_header(
     if group.collapsed
         && let Some(status) = status
     {
-        status_marker(ui, response.rect, status);
+        let center = egui::pos2(response.rect.right() - 12.0, response.rect.center().y);
+        status_marker(ui, center, status);
     }
     if response.clicked() {
         actions.push(SidebarAction::ToggleCollapsed(group.id));
@@ -423,7 +424,16 @@ pub fn tab_row(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon).monospace().color(color));
+                let marked = row.status != Activity::Idle;
+                let icon_color = if marked {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    color
+                };
+                let icon = ui.label(RichText::new(icon).monospace().color(icon_color));
+                if marked {
+                    status_marker(ui, icon.rect.center(), row.status);
+                }
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -444,9 +454,6 @@ pub fn tab_row(
         .interact(Sense::click_and_drag());
     let show_close = active || response.contains_pointer();
     let close = show_close && close_button(ui, response.rect, response.id.with("close"));
-    if !show_close {
-        status_marker(ui, response.rect, row.status);
-    }
     (response, close)
 }
 
@@ -470,8 +477,7 @@ fn close_button(ui: &egui::Ui, row: egui::Rect, id: egui::Id) -> bool {
     response.clicked()
 }
 
-fn status_marker(ui: &egui::Ui, rect: egui::Rect, status: Activity) {
-    let center = egui::pos2(rect.right() - 12.0, rect.center().y);
+fn status_marker(ui: &egui::Ui, center: egui::Pos2, status: Activity) {
     match status {
         Activity::NeedsYou => attention_dot(ui, center),
         Activity::Working => working_arc(ui, center),
