@@ -81,6 +81,9 @@ impl InputBox {
             edit = edit.layouter(layouter);
         }
 
+        if ui.input(|i| i.pointer.secondary_down()) && ui.ctx().is_being_dragged(self.id) {
+            ui.ctx().stop_dragging();
+        }
         let output = ScrollArea::vertical()
             .stick_to_bottom(true)
             .show(ui, |ui| edit.show(ui))
@@ -92,6 +95,8 @@ impl InputBox {
             && ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
         {
             self.set_selection(ui.ctx(), selection);
+            ui.ctx()
+                .request_discard("right-click painted the cursor at the pointer");
         }
         output.response.context_menu(|ui| self.menu(ui));
         self.galley = Some(output.galley);
