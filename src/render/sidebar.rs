@@ -380,7 +380,7 @@ pub fn header(ui: &mut egui::Ui) {
     ui.add_space(TITLEBAR_HEIGHT + 8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
-        ui.label(RichText::new("tyme-term").size(16.0).color(TEXT));
+        ui.label(RichText::new("Tyme").size(16.0).color(TEXT));
     });
     ui.add_space(18.0);
     ui.label(RichText::new("PROJECTS").size(11.0).color(STATUS_COLOR));

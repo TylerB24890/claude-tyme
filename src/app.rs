@@ -117,7 +117,7 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title))
                     }
                     TabEvent::ResetTitle if *id == self.active => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Title("tyme-term".into()))
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Tyme Term".into()))
                     }
                     _ => {}
                 }
