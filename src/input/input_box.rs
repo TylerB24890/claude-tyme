@@ -3,8 +3,8 @@ use std::sync::Arc;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    self, Button, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton,
-    ScrollArea, TextBuffer, TextEdit, ViewportCommand,
+    self, Button, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Popup,
+    ScrollArea, SetOpenCommand, TextBuffer, TextEdit, ViewportCommand,
 };
 
 use crate::input::routing::BoxState;
@@ -91,14 +91,16 @@ impl InputBox {
         if ui.memory(|m| m.focused().is_none()) {
             output.response.request_focus();
         }
-        if output.response.contains_pointer()
-            && ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
-        {
+        let right_pressed = output.response.contains_pointer()
+            && ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary));
+        if right_pressed {
             self.set_selection(ui.ctx(), selection);
             ui.ctx()
                 .request_discard("right-click painted the cursor at the pointer");
         }
-        output.response.context_menu(|ui| self.menu(ui));
+        Popup::context_menu(&output.response)
+            .open_memory(right_pressed.then_some(SetOpenCommand::Bool(true)))
+            .show(|ui| self.menu(ui));
         self.galley = Some(output.galley);
     }
 
