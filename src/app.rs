@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
@@ -11,6 +11,7 @@ use crate::render::palette::Palette;
 use crate::render::sidebar::{self, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
 use crate::selection::Selection;
+use crate::session::{Entry, Session};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 
@@ -45,30 +46,65 @@ impl App {
             cell_width: 8,
             cell_height: 16,
         };
-        let mut layout = Layout::default();
-        let id = layout.new_tab_id();
-        layout.insert(id, Place::End);
-        let tab = Tab::spawn(&cc.egui_ctx, id, &home, &home, size)?;
-        let mut selection = Selection::default();
-        selection.click(id);
-
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
             o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
         });
 
-        Ok(App {
-            tabs: HashMap::from([(id, tab)]),
-            layout,
-            active: id,
+        let session = Session::load(&home).unwrap_or_else(|| Session::fresh(&home));
+        let mut app = App {
+            tabs: HashMap::new(),
+            layout: Layout::default(),
+            active: TabId(0),
             home,
             palette: Palette::default(),
             size,
             closing: None,
-            selection,
+            selection: Selection::default(),
             renaming: None,
-        })
+        };
+        app.restore(&cc.egui_ctx, &session);
+        if app.tabs.is_empty() {
+            return Err(std::io::Error::other("no shell could be started"));
+        }
+        Ok(app)
+    }
+
+    fn restore(&mut self, ctx: &egui::Context, session: &Session) {
+        for entry in &session.entries {
+            match entry {
+                Entry::Tab(dir) => self.new_tab(ctx, self.restored_dir(dir), Place::End),
+                Entry::Group {
+                    name,
+                    collapsed,
+                    tabs,
+                } => {
+                    let group = self.layout.new_group();
+                    for dir in tabs {
+                        self.new_tab(ctx, self.restored_dir(dir), Place::IntoGroup(group));
+                    }
+                    if let Some(name) = name {
+                        self.layout.rename_group(group, name);
+                    }
+                    if *collapsed {
+                        self.layout.toggle_collapsed(group);
+                    }
+                }
+            }
+        }
+        let order = self.layout.order();
+        if let Some(id) = order.get(session.active).or(order.first()) {
+            self.activate(*id);
+        }
+    }
+
+    fn restored_dir(&self, dir: &Path) -> PathBuf {
+        if dir.is_dir() {
+            dir.to_path_buf()
+        } else {
+            self.home.clone()
+        }
     }
 
     fn update_tabs(&mut self, ctx: &egui::Context) {
@@ -234,6 +270,12 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        let session = Session::capture(&self.layout, self.active, |id| {
+            self.tabs
+                .get(&id)
+                .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
+        });
+        let _ = session.save(&self.home);
         let closing: Vec<_> = self.tabs.drain().map(|(_, tab)| tab.close()).collect();
         for handle in closing {
             let _ = handle.join();
