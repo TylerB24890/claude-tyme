@@ -3,8 +3,8 @@ use std::sync::Arc;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    self, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, ScrollArea, TextBuffer,
-    TextEdit,
+    self, Button, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton,
+    ScrollArea, TextBuffer, TextEdit, ViewportCommand,
 };
 
 use crate::input::routing::BoxState;
@@ -62,6 +62,7 @@ impl InputBox {
             BoxKind::Shell => "Type a command",
             BoxKind::Claude => "Message Claude",
         };
+        let selection = self.selection(ui.ctx());
         let mut edit = TextEdit::multiline(&mut self.text)
             .id(self.id)
             .font(fonts.regular.clone())
@@ -87,6 +88,38 @@ impl InputBox {
         if ui.memory(|m| m.focused().is_none()) {
             output.response.request_focus();
         }
+        if output.response.contains_pointer()
+            && ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
+        {
+            self.set_selection(ui.ctx(), selection);
+        }
+        output.response.context_menu(|ui| {
+            let selected = self
+                .selection(ui.ctx())
+                .map_or("", |range| range.slice_str(&self.text));
+            if ui
+                .add_enabled(!selected.is_empty(), Button::new("Cut"))
+                .clicked()
+            {
+                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut);
+            }
+            if ui
+                .add_enabled(!selected.is_empty(), Button::new("Copy"))
+                .clicked()
+            {
+                ui.ctx().copy_text(selected.to_owned());
+            }
+            if ui.button("Paste").clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!self.text.is_empty(), Button::new("Select All"))
+                .clicked()
+            {
+                self.set_selection(ui.ctx(), Some(CCursorRange::select_all_str(&self.text)));
+            }
+        });
         self.galley = Some(output.galley);
     }
 
@@ -97,8 +130,17 @@ impl InputBox {
     pub fn set_text(&mut self, ctx: &egui::Context, text: String) {
         let end = CCursor::new(text.chars().count());
         self.text = text;
+        self.set_selection(ctx, Some(CCursorRange::one(end)));
+    }
+
+    fn selection(&self, ctx: &egui::Context) -> Option<CCursorRange> {
+        TextEditState::load(ctx, self.id).and_then(|state| state.cursor.char_range())
+    }
+
+    /// egui moves the cursor on any button press, so a right-click would drop the selection the menu acts on.
+    fn set_selection(&self, ctx: &egui::Context, range: Option<CCursorRange>) {
         let mut state = TextEditState::load(ctx, self.id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::one(end)));
+        state.cursor.set_char_range(range);
         state.store(ctx, self.id);
     }
 
