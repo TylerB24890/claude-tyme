@@ -5,8 +5,9 @@ use eframe::egui::text::CCursorRange;
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
+use crate::activity::Activity;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
-use crate::render::theme::{ACCENT, BORDER, CLAUDE, SELECTED, STATUS_COLOR, TEXT};
+use crate::render::theme::{ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT};
 use crate::selection::Selection;
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
@@ -17,13 +18,17 @@ const CLOSE_SIZE: f32 = 16.0;
 const TRAILING: f32 = 16.0;
 const EMPTY_MIN_HEIGHT: f32 = 40.0;
 const PULSE_FRAME: Duration = Duration::from_millis(50);
+const SPIN_SECONDS: f64 = 1.0;
+const SPIN_SWEEP: f64 = std::f64::consts::TAU * 0.75;
+const SPIN_POINTS: u32 = 12;
+const SPIN_RADIUS: f32 = 4.5;
 
 pub struct TabRow {
     pub claude: bool,
     pub label: String,
     pub branch: Option<String>,
     pub project: String,
-    pub waiting: bool,
+    pub status: Activity,
 }
 
 pub struct Rename {
@@ -203,12 +208,17 @@ fn group_header(
     let response = group_row(ui, name, group.collapsed);
     response.dnd_set_drag_payload(Dragged::Group(group.id));
     group_drop(ui, &response, group.id, actions);
-    let flagged = group
+    let status = group
         .tabs
         .iter()
-        .any(|tab| *tab != active && rows.get(tab).is_some_and(|row| row.waiting));
-    if group.collapsed && flagged {
-        attention_dot(ui, response.rect);
+        .filter(|tab| **tab != active)
+        .filter_map(|tab| rows.get(tab))
+        .map(|row| row.status)
+        .max();
+    if group.collapsed
+        && let Some(status) = status
+    {
+        status_marker(ui, response.rect, status);
     }
     if response.clicked() {
         actions.push(SidebarAction::ToggleCollapsed(group.id));
@@ -434,8 +444,8 @@ pub fn tab_row(
         .interact(Sense::click_and_drag());
     let show_close = active || response.contains_pointer();
     let close = show_close && close_button(ui, response.rect, response.id.with("close"));
-    if row.waiting && !show_close {
-        attention_dot(ui, response.rect);
+    if !show_close {
+        status_marker(ui, response.rect, row.status);
     }
     (response, close)
 }
@@ -460,11 +470,39 @@ fn close_button(ui: &egui::Ui, row: egui::Rect, id: egui::Id) -> bool {
     response.clicked()
 }
 
-fn attention_dot(ui: &egui::Ui, rect: egui::Rect) {
+fn status_marker(ui: &egui::Ui, rect: egui::Rect, status: Activity) {
+    let center = egui::pos2(rect.right() - 12.0, rect.center().y);
+    match status {
+        Activity::NeedsYou => attention_dot(ui, center),
+        Activity::Working => working_arc(ui, center),
+        Activity::Done => {
+            ui.painter().circle_filled(center, DOT_RADIUS, ACCENT);
+        }
+        Activity::Failed => {
+            ui.painter().circle_filled(center, DOT_RADIUS, ERROR);
+        }
+        Activity::Idle => {}
+    }
+}
+
+fn attention_dot(ui: &egui::Ui, center: egui::Pos2) {
     let time = ui.input(|i| i.time);
     let phase = (time / PULSE_SECONDS * std::f64::consts::TAU).sin() as f32;
-    let center = egui::pos2(rect.right() - 12.0, rect.center().y);
     ui.painter()
         .circle_filled(center, DOT_RADIUS, CLAUDE.gamma_multiply(0.6 + 0.4 * phase));
+    ui.ctx().request_repaint_after(PULSE_FRAME);
+}
+
+/// egui's Spinner repaints every frame, which would redraw the whole window for as long as Claude works.
+fn working_arc(ui: &egui::Ui, center: egui::Pos2) {
+    let start = ui.input(|i| i.time) / SPIN_SECONDS * std::f64::consts::TAU;
+    let points = (0..=SPIN_POINTS)
+        .map(|i| {
+            let angle = start + f64::from(i) / f64::from(SPIN_POINTS) * SPIN_SWEEP;
+            center + SPIN_RADIUS * egui::vec2(angle.cos() as f32, angle.sin() as f32)
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(1.5, STATUS_COLOR)));
     ui.ctx().request_repaint_after(PULSE_FRAME);
 }

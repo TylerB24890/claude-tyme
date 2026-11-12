@@ -119,6 +119,11 @@ impl App {
                     TabEvent::ResetTitle if *id == self.active => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title("Tyme Term".into()))
                     }
+                    TabEvent::Attention if !ctx.input(|i| i.focused) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ))
+                    }
                     _ => {}
                 }
             }
@@ -285,6 +290,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_tabs(&ctx);
+        if ctx.input(|i| i.focused)
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            tab.mark_seen();
+        }
         if let Some(id) = self.closing {
             self.confirm_close(&ctx, id);
         } else if self.renaming.is_none() {

@@ -9,6 +9,7 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
+use crate::activity::Activity;
 use crate::git::{RepoInfo, repo_info};
 use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
@@ -30,6 +31,7 @@ pub enum TabEvent {
     Exit,
     Title(String),
     ResetTitle,
+    Attention,
 }
 
 pub struct Tab {
@@ -39,6 +41,7 @@ pub struct Tab {
     input: InputBox,
     parked: String,
     mode: Mode,
+    activity: Activity,
     shell_history: History,
     claude_history: History,
     claude_history_file: PathBuf,
@@ -76,6 +79,7 @@ impl Tab {
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
             parked: String::new(),
             mode: Mode::Starting,
+            activity: Activity::Idle,
             shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
@@ -116,7 +120,9 @@ impl Tab {
         }
 
         let was_claude = matches!(self.mode, Mode::Claude(_));
+        let was_status = self.status();
         for signal in self.session.signals() {
+            self.activity = self.activity.next(&signal);
             match &signal {
                 Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
                 Signal::Cwd(path) => self.cwd = path.clone(),
@@ -127,6 +133,10 @@ impl Tab {
                 self.repo = repo_info(&self.cwd);
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
+        }
+        let status = self.status();
+        if status != was_status && status.needs_attention() {
+            tab_events.push(TabEvent::Attention);
         }
         let is_claude = matches!(self.mode, Mode::Claude(_));
         if was_claude != is_claude {
@@ -259,7 +269,19 @@ impl Tab {
             label: dir_label(&self.cwd, home),
             branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
             project: project_name(&self.cwd, root, home),
-            waiting: self.mode.waiting_on_user(),
+            status: self.status(),
+        }
+    }
+
+    pub fn mark_seen(&mut self) {
+        self.activity = self.activity.seen();
+    }
+
+    fn status(&self) -> Activity {
+        if self.mode.waiting_on_user() {
+            Activity::NeedsYou
+        } else {
+            self.activity
         }
     }
 
