@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+
+name="Tyme Term"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+bundle="target/release/$name.app"
+install="/Applications/$name.app"
+
+cargo build --release
+
+rm -rf "$bundle"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp target/release/tyme-term "$bundle/Contents/MacOS/tyme-term"
+cp assets/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
+cat > "$bundle/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>$name</string>
+    <key>CFBundleDisplayName</key>
+    <string>$name</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.tyme-term</string>
+    <key>CFBundleExecutable</key>
+    <string>tyme-term</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$version</string>
+    <key>CFBundleVersion</key>
+    <string>$version</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+codesign --force --sign - "$bundle"
+
+rm -rf "$install"
+ditto "$bundle" "$install"
+echo "Installed $install"

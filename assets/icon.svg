@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#FFC96B"/>
+      <stop offset="1" stop-color="#FF6F5B"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#33233A"/>
+      <stop offset="1" stop-color="#22172A"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#5A1E1E" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+
+  <rect x="196" y="236" width="632" height="552" rx="64" fill="url(#card)" filter="url(#cardShadow)"/>
+
+  <path d="M262 318 L306 350 L262 382" fill="none" stroke="#FFB45E" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="338" y="336" width="250" height="28" rx="14" fill="#F7E6D6" opacity="0.85"/>
+  <rect x="262" y="414" width="380" height="28" rx="14" fill="#F7E6D6" opacity="0.35"/>
+  <rect x="262" y="472" width="290" height="28" rx="14" fill="#F7E6D6" opacity="0.35"/>
+
+  <rect x="244" y="590" width="536" height="124" rx="62" fill="#3D2B45" stroke="#FFB45E" stroke-width="8"/>
+  <rect x="300" y="622" width="30" height="60" rx="6" fill="#FFB45E"/>
+</svg>
