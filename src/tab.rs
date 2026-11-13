@@ -440,10 +440,13 @@ fn load_history(
     path: PathBuf,
     parse: impl FnOnce(Vec<u8>) -> Vec<String> + Send + 'static,
 ) -> Receiver<Vec<String>> {
+    in_background(move || std::fs::read(&path).map(parse).unwrap_or_default())
+}
+
+fn in_background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let entries = std::fs::read(&path).map(parse).unwrap_or_default();
-        let _ = sender.send(entries);
+        let _ = sender.send(job());
     });
     receiver
 }
@@ -534,5 +537,10 @@ mod tests {
         let path = std::env::temp_dir().join("tyme-term-no-such-history");
         let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
         assert!(entries.recv().unwrap().is_empty());
+    }
+
+    #[test]
+    fn in_background_sends_the_job_result() {
+        assert_eq!(in_background(|| 2 + 2).recv().unwrap(), 4);
     }
 }
