@@ -90,19 +90,37 @@ fn name_start(path: &str) -> usize {
     trimmed.rfind('/').map_or(0, |slash| slash + 1)
 }
 
+/// Compares char by char rather than lowercasing the whole path, so the byte range stays valid for the original path.
+fn find_ignoring_case(path: &str, from: usize, query: &str) -> Option<Range<usize>> {
+    if query.is_empty() {
+        return Some(from..from);
+    }
+    'start: for (offset, _) in path[from..].char_indices() {
+        let start = from + offset;
+        let mut rest = path[start..].chars();
+        let mut end = start;
+        for wanted in query.chars() {
+            let c = rest.next()?;
+            if !c.to_lowercase().eq(wanted.to_lowercase()) {
+                continue 'start;
+            }
+            end += c.len_utf8();
+        }
+        return Some(start..end);
+    }
+    None
+}
+
 pub fn rank(entries: &[Entry], query: &str) -> Vec<Match> {
-    let query = query.to_ascii_lowercase();
     let mut found: Vec<_> = entries
         .iter()
         .enumerate()
         .filter_map(|(entry, e)| {
-            let lower = e.path.to_ascii_lowercase();
-            let name = name_start(&lower);
-            let (start, in_name) = match lower[name..].find(&query) {
-                Some(offset) => (name + offset, true),
-                None => (lower.find(&query)?, false),
+            let name = name_start(&e.path);
+            let (hit, in_name) = match find_ignoring_case(&e.path, name, query) {
+                Some(hit) => (hit, true),
+                None => (find_ignoring_case(&e.path, 0, query)?, false),
             };
-            let hit = start..start + query.len();
             Some((
                 (!e.under_cwd, !in_name, e.path.len(), &e.path),
                 Match { entry, hit },
@@ -268,6 +286,16 @@ mod tests {
             ranked(&[("sidebar.rs", true), ("main.rs", true)], "SIDE"),
             vec!["sidebar.rs"]
         );
+    }
+
+    #[test]
+    fn rank_ignores_case_beyond_ascii() {
+        let entries = vec![Entry {
+            path: "é/side.rs".into(),
+            under_cwd: true,
+        }];
+        let hits: Vec<_> = rank(&entries, "É").into_iter().map(|m| m.hit).collect();
+        assert_eq!(hits, vec![0..2]);
     }
 
     #[test]
