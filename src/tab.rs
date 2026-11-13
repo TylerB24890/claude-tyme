@@ -50,6 +50,7 @@ pub struct Tab {
     recalled: Option<String>,
     held: Vec<egui::Event>,
     submit_pending: bool,
+    pasted_images: usize,
     names: HashSet<String>,
     cwd: PathBuf,
     home: PathBuf,
@@ -90,6 +91,7 @@ impl Tab {
             recalled: None,
             held: Vec::new(),
             submit_pending: false,
+            pasted_images: 0,
             names: HashSet::new(),
             cwd: dir.to_path_buf(),
             home: home.to_path_buf(),
@@ -170,6 +172,7 @@ impl Tab {
         let state = self.input.state(ctx);
         let selection = self.grid.selection_text(&self.session);
         let held = std::mem::take(&mut self.held);
+        self.paste_paths(ctx);
 
         let frame = ctx.input_mut(|i| {
             i.events.splice(0..0, held);
@@ -357,6 +360,64 @@ impl Tab {
         self.session.emulator().term.scroll_display(Scroll::Bottom);
         self.session.write(bytes);
     }
+
+    /// Dropped files and pasted images become a paste of their paths, which Claude Code reads as attachments.
+    fn paste_paths(&mut self, ctx: &egui::Context) {
+        ctx.input_mut(|i| {
+            for event in &mut i.events {
+                if let egui::Event::PasteImage(pasted) = event
+                    && let Ok(path) = self.save_image(pasted)
+                {
+                    *event = egui::Event::Paste(escape_paths(&[path]));
+                }
+            }
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .drain(..)
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            if !dropped.is_empty() {
+                i.events.push(egui::Event::Paste(escape_paths(&dropped)));
+            }
+        });
+    }
+
+    fn save_image(&mut self, pasted: &egui::ColorImage) -> image::ImageResult<PathBuf> {
+        self.pasted_images += 1;
+        let path = self
+            .paths
+            .session_dir
+            .join(format!("pasted-{}.png", self.pasted_images));
+        let rgba: Vec<u8> = pasted
+            .pixels
+            .iter()
+            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+            .collect();
+        image::save_buffer(
+            &path,
+            &rgba,
+            pasted.width() as u32,
+            pasted.height() as u32,
+            image::ColorType::Rgba8,
+        )?;
+        Ok(path)
+    }
+}
+
+/// Escaped with backslashes like Terminal.app does on a drop, since that is what Claude Code expects to receive.
+fn escape_paths(paths: &[PathBuf]) -> String {
+    let mut text = String::new();
+    for path in paths {
+        for c in path.to_string_lossy().chars() {
+            if !(c.is_alphanumeric() || "/._-+,:@%=".contains(c)) {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+        text.push(' ');
+    }
+    text
 }
 
 pub fn dir_label(dir: &Path, home: &Path) -> String {
@@ -405,6 +466,19 @@ fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_paths_backslashes_shell_characters() {
+        let paths = [
+            PathBuf::from("/Users/me/Screen Shot (1).png"),
+            PathBuf::from("/tmp/it's.txt"),
+            PathBuf::from("/tmp/résumé-v2.pdf"),
+        ];
+        assert_eq!(
+            escape_paths(&paths),
+            "/Users/me/Screen\\ Shot\\ \\(1\\).png /tmp/it\\'s.txt /tmp/résumé-v2.pdf "
+        );
+    }
 
     #[test]
     fn dir_label_cases() {

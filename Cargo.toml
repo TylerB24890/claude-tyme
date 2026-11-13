@@ -7,5 +7,6 @@ rust-version = "1.95"
 [dependencies]
 eframe = "0.37"
 alacritty_terminal = "0.26"
+image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 serde_json = "1"
