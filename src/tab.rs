@@ -213,6 +213,11 @@ impl Tab {
         }
     }
 
+    /// Routing is skipped while a prompt is open, so the list would otherwise keep showing its last state.
+    pub fn close_completion(&mut self) {
+        self.completion.refresh(self.input.text(), None);
+    }
+
     pub fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
         if self.mode.box_active() {
             if self.mode.is_claude() {

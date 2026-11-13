@@ -297,6 +297,11 @@ impl eframe::App for App {
                 tab.route_input(&ctx);
             }
         }
+        if (self.closing.is_some() || self.renaming.is_some())
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            tab.close_completion();
+        }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
         let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
