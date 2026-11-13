@@ -466,6 +466,7 @@ fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::fixture;
 
     #[test]
     fn escape_paths_backslashes_shell_characters() {
@@ -504,7 +505,7 @@ mod tests {
 
     #[test]
     fn is_known_expands_tilde_paths() {
-        let home = std::env::temp_dir().join(format!("tyme-known-{}", std::process::id()));
+        let home = fixture("known");
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("bin/tool"), "").unwrap();
         let names = HashSet::new();
@@ -522,7 +523,7 @@ mod tests {
 
     #[test]
     fn load_history_parses_the_file() {
-        let path = std::env::temp_dir().join(format!("tyme-hist-{}", std::process::id()));
+        let path = fixture("hist").join("history");
         std::fs::write(&path, "ls\npwd\n").unwrap();
         let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
         assert_eq!(entries.recv().unwrap(), vec!["ls", "pwd"]);

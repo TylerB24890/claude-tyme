@@ -9,3 +9,5 @@ pub mod session;
 pub mod shell_integration;
 pub mod tab;
 pub mod terminal;
+#[cfg(test)]
+mod test_support;

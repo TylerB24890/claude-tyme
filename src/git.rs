@@ -36,17 +36,8 @@ pub fn parse_head(contents: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::fixture;
     use std::fs;
-
-    fn fixture(name: &str) -> PathBuf {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("tyme-git-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
 
     #[test]
     fn parse_head_branch() {
@@ -79,7 +70,7 @@ mod tests {
 
     #[test]
     fn repo_info_walks_up_from_subdir() {
-        let repo = fixture("walk");
+        let repo = fixture("git-walk");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/trunk\n").unwrap();
@@ -94,7 +85,7 @@ mod tests {
 
     #[test]
     fn repo_info_follows_gitdir_file() {
-        let root = fixture("worktree");
+        let root = fixture("git-worktree");
         let wt = root.join("wt");
         fs::create_dir_all(&wt).unwrap();
         fs::create_dir_all(root.join("real")).unwrap();
@@ -105,7 +96,7 @@ mod tests {
 
     #[test]
     fn repo_info_none_outside_repo() {
-        let plain_dir = fixture("plain");
+        let plain_dir = fixture("git-plain");
         assert_eq!(repo_info(&plain_dir), None);
         assert_eq!(repo_info(&plain_dir.join("deleted")), None);
     }

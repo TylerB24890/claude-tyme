@@ -106,6 +106,7 @@ pub fn submit_bytes(paths: &ShellPaths, text: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::fixture;
 
     fn paths() -> ShellPaths {
         ShellPaths {
@@ -139,16 +140,9 @@ mod tests {
         assert_eq!(env_with(&[("LC_ALL", "C.UTF-8")]).get("LANG"), None);
     }
 
-    fn fixture(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("tyme-si-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
     #[test]
     fn dropping_paths_removes_the_session_dir() {
-        let paths = install(&fixture("drop")).unwrap();
+        let paths = install(&fixture("si-drop")).unwrap();
         let dir = paths.session_dir.clone();
         assert!(dir.is_dir());
         drop(paths);
@@ -157,7 +151,7 @@ mod tests {
 
     #[test]
     fn existing_session_dir_is_never_reused() {
-        let temp = fixture("reuse");
+        let temp = fixture("si-reuse");
         let next = SESSION_COUNT.load(Ordering::Relaxed);
         let taken: Vec<PathBuf> = (next..next + 3)
             .map(|count| temp.join(format!("tyme-term-{}-{count}", std::process::id())))
