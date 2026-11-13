@@ -16,8 +16,9 @@ pub fn find_query(text: &str, cursor: usize) -> Option<AtQuery> {
     }
     let start = chars[..cursor]
         .iter()
-        .rposition(|c| c.is_whitespace() || *c == '@')?;
-    if chars[start] != '@' || (start > 0 && !chars[start - 1].is_whitespace()) {
+        .rposition(|c| c.is_whitespace())
+        .map_or(0, |space| space + 1);
+    if start == cursor || chars[start] != '@' {
         return None;
     }
     let end = chars[cursor..]
@@ -166,6 +167,14 @@ mod tests {
     #[test]
     fn query_stops_at_the_cursor_but_the_token_runs_on() {
         assert_eq!(found("@src/foo bar", 4), Some((0, 8, "src".into())));
+    }
+
+    #[test]
+    fn query_may_contain_an_at() {
+        assert_eq!(
+            found("@node_modules/@types", 20),
+            Some((0, 20, "node_modules/@types".into()))
+        );
     }
 
     #[test]

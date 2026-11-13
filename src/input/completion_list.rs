@@ -21,17 +21,21 @@ pub struct CompletionList {
     query: Option<AtQuery>,
     matches: Vec<Match>,
     selected: usize,
+    /// Scrolling every frame would undo mouse-wheel scrolling, so only scroll when the selection moves.
+    scroll_pending: bool,
     dismissed: Option<usize>,
 }
 
 impl CompletionList {
     /// Returns true on the frame a query opens, so the caller can start a load.
     pub fn refresh(&mut self, text: &str, cursor: Option<usize>) -> bool {
+        let mut arrived = false;
         if let Some(receiver) = &self.loading {
             match receiver.try_recv() {
                 Ok(entries) => {
                     self.entries = entries;
                     self.loading = None;
+                    arrived = true;
                 }
                 Err(TryRecvError::Disconnected) => self.loading = None,
                 Err(TryRecvError::Empty) => {}
@@ -55,14 +59,18 @@ impl CompletionList {
             self.query.as_ref().map(|q| &q.query) != found.as_ref().map(|q| &q.query);
         self.query = found;
 
-        self.matches = match &self.query {
-            Some(q) => rank(&self.entries, &q.query),
-            None => Vec::new(),
-        };
+        if text_changed || opened || arrived {
+            self.matches = match &self.query {
+                Some(q) => rank(&self.entries, &q.query),
+                None => Vec::new(),
+            };
+        }
+        let before = self.selected;
         if text_changed {
             self.selected = 0;
         }
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
+        self.scroll_pending |= text_changed || self.selected != before;
         opened
     }
 
@@ -85,6 +93,7 @@ impl CompletionList {
         } else {
             self.selected.saturating_sub(1)
         };
+        self.scroll_pending = true;
     }
 
     pub fn accept(&mut self, index: Option<usize>) -> Option<(Range<usize>, String)> {
@@ -101,12 +110,15 @@ impl CompletionList {
     }
 
     /// Returns the index of the row that was clicked.
-    pub fn show(&self, ui: &egui::Ui, above: egui::Rect, font: FontId) -> Option<usize> {
+    pub fn show(&mut self, ui: &egui::Ui, above: egui::Rect, font: FontId) -> Option<usize> {
         if !self.is_open() {
             return None;
         }
         if self.loading.is_some() {
             ui.ctx().request_repaint_after(LOADING_REPAINT);
+        }
+        if self.matches.is_empty() {
+            return None;
         }
         let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * f32::from(ROW_MARGIN);
         let frame = egui::Frame::NONE
@@ -125,15 +137,22 @@ impl CompletionList {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ScrollArea::vertical()
                         .max_height(VISIBLE_ROWS * row_height)
-                        .show(ui, |ui| {
-                            for (index, found) in self.matches.iter().enumerate() {
+                        .show_rows(ui, row_height, self.matches.len(), |ui, range| {
+                            if self.scroll_pending {
+                                let top = ui.max_rect().top()
+                                    + (self.selected as f32 - range.start as f32) * row_height;
+                                let rect = egui::Rect::from_x_y_ranges(
+                                    ui.max_rect().x_range(),
+                                    top..=top + row_height,
+                                );
+                                ui.scroll_to_rect(rect, None);
+                                self.scroll_pending = false;
+                            }
+                            for index in range {
+                                let found = &self.matches[index];
                                 let path = &self.entries[found.entry].path;
                                 let selected = index == self.selected;
-                                let row = row(ui, path, found, &font, selected);
-                                if selected {
-                                    row.scroll_to_me(None);
-                                }
-                                if row.clicked() {
+                                if row(ui, path, found, &font, selected).clicked() {
                                     clicked = Some(index);
                                 }
                             }
@@ -223,6 +242,21 @@ mod tests {
         list.load(PathBuf::from("/r"), receive);
         list.refresh("@s", Some(2));
         assert!(list.is_open());
+    }
+
+    #[test]
+    fn ranks_entries_that_arrive_after_the_query_opened() {
+        let mut list = CompletionList::default();
+        let (send, receive) = mpsc::channel();
+        list.load(PathBuf::from("/r"), receive);
+        list.refresh("@s", Some(2));
+        send.send(vec![Entry {
+            path: "side.rs".into(),
+            under_cwd: true,
+        }])
+        .unwrap();
+        list.refresh("@s", Some(2));
+        assert_eq!(list.accept(None).unwrap().1, "@side.rs ");
     }
 
     #[test]

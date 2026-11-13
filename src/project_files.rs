@@ -54,7 +54,7 @@ fn walk(root: &Path, limit: usize) -> Vec<String> {
                 }
             } else if file_type.is_file() {
                 if let Ok(relative) = path.strip_prefix(root) {
-                    files.push(relative.to_string_lossy().replace('\\', "/"));
+                    files.push(relative.to_string_lossy().into_owned());
                 }
                 if files.len() >= limit {
                     return files;
