@@ -2,8 +2,12 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
+use alacritty_terminal::vte::ansi::NamedColor;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontId};
+
+use crate::render::palette::{ansi, foreground};
+use crate::render::theme::STATUS_COLOR;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Token {
@@ -92,14 +96,14 @@ pub fn load_names(path: &Path) -> HashSet<String> {
 
 fn color(token: Token) -> Color32 {
     match token {
-        Token::Command => Color32::from_rgb(0x23, 0xd1, 0x8b),
-        Token::UnknownCommand => Color32::from_rgb(0xf1, 0x4c, 0x4c),
-        Token::Flag => Color32::from_rgb(0x3b, 0x8e, 0xea),
-        Token::Quoted => Color32::from_rgb(0xe5, 0xe5, 0x10),
-        Token::Variable => Color32::from_rgb(0xd6, 0x70, 0xd6),
-        Token::Operator => Color32::from_rgb(0x29, 0xb8, 0xdb),
-        Token::Comment => Color32::from_rgb(0x7d, 0x83, 0x87),
-        Token::Plain => Color32::from_rgb(0xd4, 0xd4, 0xd4),
+        Token::Command => ansi(NamedColor::BrightGreen),
+        Token::UnknownCommand => ansi(NamedColor::BrightRed),
+        Token::Flag => ansi(NamedColor::BrightBlue),
+        Token::Quoted => ansi(NamedColor::Yellow),
+        Token::Variable => ansi(NamedColor::BrightMagenta),
+        Token::Operator => ansi(NamedColor::BrightCyan),
+        Token::Comment => STATUS_COLOR,
+        Token::Plain => foreground(),
     }
 }
 

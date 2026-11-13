@@ -3,8 +3,14 @@ use alacritty_terminal::term::color::{COUNT, Colors};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use eframe::egui::Color32;
 
+use crate::render::theme;
+
 const FOREGROUND: Rgb = rgb(0xd4, 0xd4, 0xd4);
-const BACKGROUND: Rgb = rgb(0x17, 0x1b, 0x1a);
+const BACKGROUND: Rgb = rgb(
+    theme::BACKGROUND.r(),
+    theme::BACKGROUND.g(),
+    theme::BACKGROUND.b(),
+);
 
 const ANSI: [Rgb; 16] = [
     rgb(0x00, 0x00, 0x00),
@@ -38,6 +44,14 @@ fn dim(color: Rgb) -> Rgb {
 
 fn to_color32(color: Rgb) -> Color32 {
     Color32::from_rgb(color.r, color.g, color.b)
+}
+
+pub fn ansi(color: NamedColor) -> Color32 {
+    to_color32(ANSI[color as usize])
+}
+
+pub fn foreground() -> Color32 {
+    to_color32(FOREGROUND)
 }
 
 pub struct Palette {
