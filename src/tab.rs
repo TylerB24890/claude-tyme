@@ -10,7 +10,6 @@ use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
 use crate::activity::Activity;
-use crate::app::STRIP_MARGIN;
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
 use crate::input::completion_list::CompletionList;
@@ -218,15 +217,16 @@ impl Tab {
         self.completion.refresh(self.input.text(), None);
     }
 
+    pub fn show_completion(&mut self, ui: &egui::Ui, card: egui::Rect, fonts: &TermFonts) {
+        if let Some(index) = self.completion.show(ui, card, fonts.regular.clone()) {
+            self.accept_completion(ui.ctx(), Some(index));
+        }
+    }
+
     pub fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
         if self.mode.box_active() {
             if self.mode.is_claude() {
                 self.input.show(ui, BoxKind::Claude, fonts, None);
-                let card = ui.max_rect().expand(STRIP_MARGIN + 1.0);
-                let above = card.translate(egui::vec2(0.0, -STRIP_MARGIN / 2.0));
-                if let Some(index) = self.completion.show(ui, above, fonts.regular.clone()) {
-                    self.accept_completion(ui.ctx(), Some(index));
-                }
                 return;
             }
             let font = fonts.regular.clone();

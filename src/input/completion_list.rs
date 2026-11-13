@@ -12,6 +12,7 @@ use crate::render::theme::{ACCENT, BORDER, CARD, SELECTED, STATUS_COLOR, TEXT};
 const VISIBLE_ROWS: f32 = 8.0;
 const ROW_MARGIN: i8 = 2;
 const LOADING_REPAINT: Duration = Duration::from_millis(50);
+const CARD_GAP: f32 = 5.0;
 
 #[derive(Default)]
 pub struct CompletionList {
@@ -110,7 +111,7 @@ impl CompletionList {
     }
 
     /// Returns the index of the row that was clicked.
-    pub fn show(&mut self, ui: &egui::Ui, above: egui::Rect, font: FontId) -> Option<usize> {
+    pub fn show(&mut self, ui: &egui::Ui, card: egui::Rect, font: FontId) -> Option<usize> {
         if !self.is_open() {
             return None;
         }
@@ -130,10 +131,10 @@ impl CompletionList {
         egui::Area::new(ui.scope_id().with("completion"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(above.left_top())
+            .fixed_pos(card.left_top() - egui::vec2(0.0, CARD_GAP))
             .show(ui.ctx(), |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_width(above.width() - frame.total_margin().sum().x);
+                    ui.set_width(card.width() - frame.total_margin().sum().x);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ScrollArea::vertical()
                         .max_height(VISIBLE_ROWS * row_height)
