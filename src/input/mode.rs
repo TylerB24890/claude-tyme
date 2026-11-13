@@ -69,6 +69,10 @@ impl Mode {
         *self == Mode::Claude(ClaudeBox::Hidden(HideReason::Claude))
     }
 
+    pub fn is_claude(&self) -> bool {
+        matches!(self, Mode::Claude(_))
+    }
+
     pub fn idle(&self) -> bool {
         matches!(self, Mode::Shell { .. } | Mode::Starting)
     }

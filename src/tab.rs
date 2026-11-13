@@ -22,6 +22,7 @@ use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
 use crate::render::sidebar::TabRow;
 use crate::render::theme::STATUS_COLOR;
+use crate::session::support_dir;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::claude_submit;
 use crate::terminal::session::{GridSize, Session};
@@ -68,8 +69,7 @@ impl Tab {
         let ctx = ctx.clone();
         let dir = start_dir(dir, home);
         let parent_env = std::env::vars().collect();
-        let paths =
-            shell_integration::install(&home.join("Library/Application Support/tyme-term"))?;
+        let paths = shell_integration::install(&support_dir(home))?;
         let options = tty_options(&paths, &parent_env, dir);
         let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
 
@@ -121,7 +121,7 @@ impl Tab {
             }
         }
 
-        let was_claude = matches!(self.mode, Mode::Claude(_));
+        let was_claude = self.mode.is_claude();
         let was_status = self.status();
         for signal in self.session.signals() {
             self.activity = self.activity.next(&signal);
@@ -140,7 +140,7 @@ impl Tab {
         if status != was_status && status.needs_attention() {
             tab_events.push(TabEvent::Attention);
         }
-        let is_claude = matches!(self.mode, Mode::Claude(_));
+        let is_claude = self.mode.is_claude();
         if was_claude != is_claude {
             self.input.swap(ctx, &mut self.parked);
             self.shell_history.reset();
@@ -202,7 +202,7 @@ impl Tab {
 
     pub fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
         if self.mode.box_active() {
-            if matches!(self.mode, Mode::Claude(_)) {
+            if self.mode.is_claude() {
                 self.input.show(ui, BoxKind::Claude, fonts, None);
                 return;
             }
@@ -265,13 +265,13 @@ impl Tab {
         &self.cwd
     }
 
-    pub fn row(&self, home: &Path) -> TabRow {
+    pub fn row(&self) -> TabRow {
         let root = self.repo.as_ref().map(|repo| repo.root.as_path());
         TabRow {
-            claude: matches!(self.mode, Mode::Claude(_)),
-            label: dir_label(&self.cwd, home),
+            claude: self.mode.is_claude(),
+            label: dir_label(&self.cwd, &self.home),
             branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
-            project: project_name(&self.cwd, root, home),
+            project: project_name(&self.cwd, root, &self.home),
             status: self.status(),
         }
     }
@@ -304,7 +304,7 @@ impl Tab {
 
     /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
     fn submit(&mut self, ctx: &egui::Context) {
-        let claude = matches!(self.mode, Mode::Claude(_));
+        let claude = self.mode.is_claude();
         if !claude && self.submit_pending {
             return;
         }

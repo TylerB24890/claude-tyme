@@ -156,7 +156,7 @@ pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) ->
         };
     }
 
-    let claude = matches!(mode, Mode::Claude(_));
+    let claude = mode.is_claude();
     let (key, mods) = match input {
         Input::Text(text) if claude && state.empty && (text == "/" || text == "!") => {
             return Route::Handoff(encode_text(text));

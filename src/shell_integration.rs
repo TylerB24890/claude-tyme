@@ -38,7 +38,7 @@ pub fn install(base: &Path) -> io::Result<ShellPaths> {
 }
 
 /// A zsh starting in another tab may be reading this file, so it is replaced by a rename instead of rewritten in place.
-fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
     let temp = path.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&temp, contents)?;
     fs::rename(&temp, path)

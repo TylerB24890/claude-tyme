@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use eframe::egui;
 
@@ -14,6 +14,8 @@ use crate::selection::Selection;
 use crate::session::{Entry, Session};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
+
+pub const APP_NAME: &str = "Tyme Term";
 
 const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
@@ -74,7 +76,7 @@ impl App {
     fn restore(&mut self, ctx: &egui::Context, session: &Session) {
         for entry in &session.entries {
             match entry {
-                Entry::Tab(dir) => self.new_tab(ctx, self.restored_dir(dir), Place::End),
+                Entry::Tab(dir) => self.new_tab(ctx, dir.clone(), Place::End),
                 Entry::Group {
                     name,
                     collapsed,
@@ -82,7 +84,7 @@ impl App {
                 } => {
                     let group = self.layout.new_group();
                     for dir in tabs {
-                        self.new_tab(ctx, self.restored_dir(dir), Place::IntoGroup(group));
+                        self.new_tab(ctx, dir.clone(), Place::IntoGroup(group));
                     }
                     if let Some(name) = name {
                         self.layout.rename_group(group, name);
@@ -99,14 +101,6 @@ impl App {
         }
     }
 
-    fn restored_dir(&self, dir: &Path) -> PathBuf {
-        if dir.is_dir() {
-            dir.to_path_buf()
-        } else {
-            self.home.clone()
-        }
-    }
-
     fn update_tabs(&mut self, ctx: &egui::Context) {
         let mut exited = Vec::new();
         for (id, tab) in &mut self.tabs {
@@ -117,7 +111,7 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title))
                     }
                     TabEvent::ResetTitle if *id == self.active => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Title("Tyme Term".into()))
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(APP_NAME.into()))
                     }
                     TabEvent::Attention if !ctx.input(|i| i.focused) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -305,11 +299,7 @@ impl eframe::App for App {
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
-        let rows = self
-            .tabs
-            .iter()
-            .map(|(id, tab)| (*id, tab.row(&self.home)))
-            .collect();
+        let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
         let actions = egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)

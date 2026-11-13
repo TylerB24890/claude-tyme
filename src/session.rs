@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::layout::{Item, Layout, TabId};
+use crate::shell_integration::write_atomic;
 
 pub struct Session {
     pub entries: Vec<Entry>,
@@ -61,7 +62,7 @@ impl Session {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, self.to_json().to_string())
+        write_atomic(&path, &self.to_json().to_string())
     }
 
     fn has_tabs(&self) -> bool {
@@ -95,8 +96,12 @@ impl Session {
     }
 }
 
+pub fn support_dir(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/tyme-term")
+}
+
 fn file(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/tyme-term/session.json")
+    support_dir(home).join("session.json")
 }
 
 fn from_json(value: &Value) -> Option<Session> {
