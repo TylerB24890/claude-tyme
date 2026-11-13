@@ -251,24 +251,16 @@ fn rename_row(
         return;
     };
     let id = egui::Id::unique(("rename-group", rename.group.0));
-    let edit = egui::Frame::NONE
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(6, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                chevron(ui, collapsed);
-                ui.add(
-                    egui::TextEdit::singleline(&mut rename.text)
-                        .id(id)
-                        .font(egui::FontId::proportional(14.0))
-                        .text_color(TEXT)
-                        .desired_width(f32::INFINITY),
-                )
-            })
-            .inner
-        })
-        .inner;
+    let edit = group_frame(ui, collapsed, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut rename.text)
+                .id(id)
+                .font(egui::FontId::proportional(14.0))
+                .text_color(TEXT)
+                .desired_width(f32::INFINITY),
+        )
+    })
+    .inner;
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if edit.lost_focus() && escape {
         *renaming = None;
@@ -361,6 +353,19 @@ fn chevron(ui: &mut egui::Ui, collapsed: bool) {
 }
 
 fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
+    group_frame(ui, collapsed, |ui| {
+        ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
+        ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
+    })
+    .response
+    .interact(Sense::click_and_drag())
+}
+
+fn group_frame<R>(
+    ui: &mut egui::Ui,
+    collapsed: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     egui::Frame::NONE
         .corner_radius(6)
         .inner_margin(Margin::symmetric(6, 6))
@@ -368,12 +373,10 @@ fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 chevron(ui, collapsed);
-                ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
-                ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
-            });
+                add_contents(ui)
+            })
+            .inner
         })
-        .response
-        .interact(Sense::click_and_drag())
 }
 
 pub fn header(ui: &mut egui::Ui) {
