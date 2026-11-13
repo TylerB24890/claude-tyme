@@ -15,6 +15,7 @@ pub struct BoxState {
     pub empty: bool,
     pub on_first_row: bool,
     pub on_last_row: bool,
+    pub completing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +29,10 @@ pub enum Route {
     HistoryNext,
     Handoff(Vec<u8>),
     EscToClaude,
+    CompleteUp,
+    CompleteDown,
+    CompleteAccept,
+    CompleteClose,
     Ignore,
 }
 
@@ -165,6 +170,16 @@ pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) ->
         Input::Key { key, mods } => (*key, *mods),
     };
 
+    if claude && state.completing && mods.is_none() {
+        match key {
+            Key::ArrowUp => return Route::CompleteUp,
+            Key::ArrowDown => return Route::CompleteDown,
+            Key::Enter | Key::Tab => return Route::CompleteAccept,
+            Key::Escape => return Route::CompleteClose,
+            _ => {}
+        }
+    }
+
     match key {
         Key::Enter if mods.is_none() && claude && state.empty => Route::Ignore,
         Key::Enter if mods.is_none() => Route::Submit,
@@ -223,23 +238,45 @@ mod tests {
         empty: true,
         on_first_row: true,
         on_last_row: true,
+        completing: false,
     };
     const TYPED: BoxState = BoxState {
         empty: false,
         on_first_row: false,
         on_last_row: false,
+        completing: false,
     };
     const FIRST_ROW: BoxState = BoxState {
         empty: false,
         on_first_row: true,
         on_last_row: false,
+        completing: false,
+    };
+    const COMPLETING: BoxState = BoxState {
+        empty: false,
+        on_first_row: true,
+        on_last_row: true,
+        completing: true,
     };
     const MIDDLE_ROW: BoxState = TYPED;
     const LAST_ROW: BoxState = BoxState {
         empty: false,
         on_first_row: false,
         on_last_row: true,
+        completing: false,
     };
+
+    #[test]
+    fn completion_list_takes_its_keys_first() {
+        let r = |input: Input| route(VISIBLE, &input, COMPLETING, TermMode::empty());
+        assert_eq!(r(key(Key::ArrowUp, NONE)), Route::CompleteUp);
+        assert_eq!(r(key(Key::ArrowDown, NONE)), Route::CompleteDown);
+        assert_eq!(r(key(Key::Enter, NONE)), Route::CompleteAccept);
+        assert_eq!(r(key(Key::Tab, NONE)), Route::CompleteAccept);
+        assert_eq!(r(key(Key::Escape, NONE)), Route::CompleteClose);
+        assert_eq!(r(key(Key::Enter, SHIFT)), Route::Box);
+        assert_eq!(r(text("a")), Route::Box);
+    }
 
     fn key(key: Key, mods: Modifiers) -> Input {
         Input::Key { key, mods }

@@ -298,7 +298,13 @@ impl Tab {
             }
             Route::HistoryPrev => self.recall(ctx, true),
             Route::HistoryNext => self.recall(ctx, false),
-            Route::Box | Route::Toggle | Route::Ignore => {}
+            Route::Box
+            | Route::Toggle
+            | Route::CompleteUp
+            | Route::CompleteDown
+            | Route::CompleteAccept
+            | Route::CompleteClose
+            | Route::Ignore => {}
         }
     }
 

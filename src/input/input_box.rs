@@ -1,6 +1,7 @@
+use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text::{CCursor, CCursorRange, CharIndex};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
     self, Button, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Popup,
@@ -48,6 +49,7 @@ impl InputBox {
             empty: self.text.is_empty(),
             on_first_row,
             on_last_row,
+            completing: false,
         }
     }
 
@@ -169,6 +171,18 @@ impl InputBox {
         self.set_selection(ctx, Some(CCursorRange::one(end)));
     }
 
+    pub fn cursor(&self, ctx: &egui::Context) -> Option<usize> {
+        self.selection(ctx).map(|range| range.primary.index.0)
+    }
+
+    pub fn replace(&mut self, ctx: &egui::Context, range: Range<usize>, text: &str) {
+        let start = CharIndex(range.start);
+        self.text.delete_char_range(start..CharIndex(range.end));
+        let inserted = self.text.insert_text(text, start);
+        let end = CCursor::new(CharIndex(range.start + inserted));
+        self.set_selection(ctx, Some(CCursorRange::one(end)));
+    }
+
     fn selection(&self, ctx: &egui::Context) -> Option<CCursorRange> {
         TextEditState::load(ctx, self.id).and_then(|state| state.cursor.char_range())
     }
@@ -197,6 +211,16 @@ impl InputBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_swaps_a_char_range_and_moves_the_cursor_after_it() {
+        let ctx = egui::Context::default();
+        let mut input = InputBox::new(Id::unique("replace"));
+        input.set_text(&ctx, "é @si x".to_owned());
+        input.replace(&ctx, 2..5, "@src/a.rs ");
+        assert_eq!(input.text(), "é @src/a.rs  x");
+        assert_eq!(input.cursor(&ctx), Some(12));
+    }
 
     #[test]
     fn swap_exchanges_drafts_and_puts_the_cursor_at_the_end() {
