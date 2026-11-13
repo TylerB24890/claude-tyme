@@ -9,7 +9,7 @@ use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::sidebar::{self, Rename, SidebarAction};
-use crate::render::theme::{BACKGROUND, BORDER, CARD, WINDOW};
+use crate::render::theme::{BACKGROUND, BORDER, WINDOW, card_frame};
 use crate::selection::Selection;
 use crate::session::{Entry, Session};
 use crate::tab::{Tab, TabEvent};
@@ -350,10 +350,7 @@ impl eframe::App for App {
                     .exact_size(STRIP_ROWS * fonts.cell_height + 4.0 * STRIP_MARGIN)
                     .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
                     .show(ui, |ui| {
-                        let card = egui::Frame::NONE
-                            .fill(CARD)
-                            .stroke(egui::Stroke::new(1.0, BORDER))
-                            .corner_radius(8)
+                        let card = card_frame()
                             .inner_margin(STRIP_MARGIN)
                             .show(ui, |ui| {
                                 ui.set_min_size(ui.available_size());

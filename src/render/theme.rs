@@ -1,4 +1,4 @@
-use eframe::egui::Color32;
+use eframe::egui::{Color32, Frame, Stroke};
 
 pub const WINDOW: Color32 = Color32::from_rgb(0x1f, 0x21, 0x23);
 pub const BACKGROUND: Color32 = Color32::from_rgb(0x17, 0x1b, 0x1a);
@@ -10,3 +10,10 @@ pub const STATUS_COLOR: Color32 = Color32::from_rgb(0x7d, 0x83, 0x87);
 pub const ACCENT: Color32 = Color32::from_rgb(0x5f, 0xd3, 0x8d);
 pub const CLAUDE: Color32 = Color32::from_rgb(0xe8, 0x87, 0x5b);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x5b, 0x5b);
+
+pub fn card_frame() -> Frame {
+    Frame::NONE
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(8)
+}

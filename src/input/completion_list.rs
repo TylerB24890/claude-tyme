@@ -4,10 +4,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, FontId, Margin, ScrollArea, Sense, Stroke};
+use eframe::egui::{self, FontId, Margin, ScrollArea, Sense};
 
 use super::completion::{AtQuery, Entry, Match, Span, find_query, insert_text, rank, row_spans};
-use crate::render::theme::{ACCENT, BORDER, CARD, SELECTED, STATUS_COLOR, TEXT};
+use crate::render::theme::{ACCENT, SELECTED, STATUS_COLOR, TEXT, card_frame};
 
 const VISIBLE_ROWS: f32 = 8.0;
 const ROW_MARGIN: i8 = 2;
@@ -122,11 +122,7 @@ impl CompletionList {
             return None;
         }
         let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * f32::from(ROW_MARGIN);
-        let frame = egui::Frame::NONE
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(8)
-            .inner_margin(4);
+        let frame = card_frame().inner_margin(4);
         let mut clicked = None;
         egui::Area::new(ui.scope_id().with("completion"))
             .order(egui::Order::Foreground)
