@@ -19,7 +19,7 @@ pub const APP_NAME: &str = "Tyme Term";
 
 const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
-const STRIP_MARGIN: f32 = 10.0;
+pub const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 220.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;

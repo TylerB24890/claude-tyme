@@ -10,13 +10,17 @@ use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
 use crate::activity::Activity;
+use crate::app::STRIP_MARGIN;
 use crate::git::{RepoInfo, repo_info};
+use crate::input::completion;
+use crate::input::completion_list::CompletionList;
 use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Route, route_frame};
 use crate::layout::TabId;
+use crate::project_files;
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
@@ -40,6 +44,7 @@ pub struct Tab {
     paths: ShellPaths,
     grid: GridView,
     input: InputBox,
+    completion: CompletionList,
     parked: String,
     mode: Mode,
     activity: Activity,
@@ -78,6 +83,7 @@ impl Tab {
             paths,
             grid: GridView::default(),
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
+            completion: CompletionList::default(),
             parked: String::new(),
             mode: Mode::Starting,
             activity: Activity::Idle,
@@ -169,7 +175,14 @@ impl Tab {
             self.recalled = None;
         }
         let term_mode = *self.session.emulator().term.mode();
-        let state = self.input.state(ctx);
+        let cursor = (self.mode == Mode::Claude(ClaudeBox::Visible))
+            .then(|| self.input.cursor(ctx))
+            .flatten();
+        if self.completion.refresh(self.input.text(), cursor) {
+            self.load_files();
+        }
+        let mut state = self.input.state(ctx);
+        state.completing = self.completion.is_open();
         let selection = self.grid.selection_text(&self.session);
         let held = std::mem::take(&mut self.held);
         self.paste_paths(ctx);
@@ -204,6 +217,11 @@ impl Tab {
         if self.mode.box_active() {
             if self.mode.is_claude() {
                 self.input.show(ui, BoxKind::Claude, fonts, None);
+                let card = ui.max_rect().expand(STRIP_MARGIN + 1.0);
+                let above = card.translate(egui::vec2(0.0, -STRIP_MARGIN / 2.0));
+                if let Some(index) = self.completion.show(ui, above, fonts.regular.clone()) {
+                    self.accept_completion(ui.ctx(), Some(index));
+                }
                 return;
             }
             let font = fonts.regular.clone();
@@ -298,13 +316,11 @@ impl Tab {
             }
             Route::HistoryPrev => self.recall(ctx, true),
             Route::HistoryNext => self.recall(ctx, false),
-            Route::Box
-            | Route::Toggle
-            | Route::CompleteUp
-            | Route::CompleteDown
-            | Route::CompleteAccept
-            | Route::CompleteClose
-            | Route::Ignore => {}
+            Route::CompleteUp => self.completion.move_selection(false),
+            Route::CompleteDown => self.completion.move_selection(true),
+            Route::CompleteAccept => self.accept_completion(ctx, None),
+            Route::CompleteClose => self.completion.dismiss(),
+            Route::Box | Route::Toggle | Route::Ignore => {}
         }
     }
 
@@ -360,6 +376,30 @@ impl Tab {
         self.claude_history_load = load_history(self.claude_history_file.clone(), move |bytes| {
             parse_claude_history(&String::from_utf8_lossy(&bytes), &cwd)
         });
+    }
+
+    fn load_files(&mut self) {
+        let root = self
+            .repo
+            .as_ref()
+            .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone());
+        let in_repo = self.repo.is_some();
+        let (job_root, cwd) = (root.clone(), self.cwd.clone());
+        self.completion.load(
+            root,
+            in_background(move || {
+                completion::entries(&job_root, &cwd, &project_files::list(&job_root, in_repo))
+            }),
+        );
+    }
+
+    /// A clicked row is accepted after the text edit ran this frame, so the text may already be shorter than the range.
+    fn accept_completion(&mut self, ctx: &egui::Context, index: Option<usize>) {
+        if let Some((range, text)) = self.completion.accept(index)
+            && range.end <= self.input.text().chars().count()
+        {
+            self.input.replace(ctx, range, &text);
+        }
     }
 
     fn write_input(&mut self, bytes: Vec<u8>) {

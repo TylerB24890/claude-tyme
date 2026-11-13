@@ -1,8 +1,17 @@
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
-use super::completion::{AtQuery, Entry, Match, find_query, insert_text, rank};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, FontId, Margin, ScrollArea, Sense, Stroke};
+
+use super::completion::{AtQuery, Entry, Match, Span, find_query, insert_text, rank, row_spans};
+use crate::render::theme::{ACCENT, BORDER, CARD, SELECTED, STATUS_COLOR, TEXT};
+
+const VISIBLE_ROWS: f32 = 8.0;
+const ROW_MARGIN: i8 = 2;
+const LOADING_REPAINT: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 pub struct CompletionList {
@@ -60,6 +69,7 @@ impl CompletionList {
     pub fn load(&mut self, root: PathBuf, entries: Receiver<Vec<Entry>>) {
         if self.root.as_ref() != Some(&root) {
             self.entries.clear();
+            self.matches.clear();
         }
         self.root = Some(root);
         self.loading = Some(entries);
@@ -89,6 +99,81 @@ impl CompletionList {
     pub fn dismiss(&mut self) {
         self.dismissed = self.query.as_ref().map(|q| q.start);
     }
+
+    /// Returns the index of the row that was clicked.
+    pub fn show(&self, ui: &egui::Ui, above: egui::Rect, font: FontId) -> Option<usize> {
+        if !self.is_open() {
+            return None;
+        }
+        if self.loading.is_some() {
+            ui.ctx().request_repaint_after(LOADING_REPAINT);
+        }
+        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * f32::from(ROW_MARGIN);
+        let frame = egui::Frame::NONE
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(8)
+            .inner_margin(4);
+        let mut clicked = None;
+        egui::Area::new(ui.scope_id().with("completion"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(above.left_top())
+            .show(ui.ctx(), |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_width(above.width() - frame.total_margin().sum().x);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ScrollArea::vertical()
+                        .max_height(VISIBLE_ROWS * row_height)
+                        .show(ui, |ui| {
+                            for (index, found) in self.matches.iter().enumerate() {
+                                let path = &self.entries[found.entry].path;
+                                let selected = index == self.selected;
+                                let row = row(ui, path, found, &font, selected);
+                                if selected {
+                                    row.scroll_to_me(None);
+                                }
+                                if row.clicked() {
+                                    clicked = Some(index);
+                                }
+                            }
+                        });
+                });
+            });
+        clicked
+    }
+}
+
+fn row(
+    ui: &mut egui::Ui,
+    path: &str,
+    found: &Match,
+    font: &FontId,
+    selected: bool,
+) -> egui::Response {
+    let mut job = LayoutJob::default();
+    for (range, span) in row_spans(path, found.hit.clone()) {
+        let color = match span {
+            Span::Folder => STATUS_COLOR,
+            Span::Name => TEXT,
+            Span::Hit => ACCENT,
+        };
+        job.append(&path[range], 0.0, TextFormat::simple(font.clone(), color));
+    }
+    egui::Frame::NONE
+        .fill(if selected {
+            SELECTED
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .corner_radius(4)
+        .inner_margin(Margin::symmetric(6, ROW_MARGIN))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(job).truncate());
+        })
+        .response
+        .interact(Sense::click())
 }
 
 #[cfg(test)]
@@ -158,6 +243,15 @@ mod tests {
         assert!(!list.is_open());
         list.refresh("@si @s", Some(6));
         assert!(list.is_open());
+    }
+
+    #[test]
+    fn loading_a_new_root_drops_the_old_matches() {
+        let mut list = loaded(&["side.rs"]);
+        list.refresh("@s", Some(2));
+        let (_send, receive) = mpsc::channel::<Vec<Entry>>();
+        list.load(PathBuf::from("/other"), receive);
+        assert_eq!(list.accept(None), None);
     }
 
     #[test]
