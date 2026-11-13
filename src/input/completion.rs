@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtQuery {
     pub start: usize,
@@ -33,6 +37,106 @@ pub fn insert_text(path: &str) -> String {
     } else {
         format!("@{path} ")
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    pub under_cwd: bool,
+}
+
+pub fn entries(root: &Path, cwd: &Path, files: &[String]) -> Vec<Entry> {
+    let cwd_rel = cwd.strip_prefix(root).unwrap_or(Path::new(""));
+    let mut folders = BTreeSet::new();
+    for file in files {
+        for ancestor in Path::new(file).ancestors().skip(1) {
+            if !ancestor.as_os_str().is_empty() && !cwd_rel.starts_with(ancestor) {
+                folders.insert(ancestor.to_path_buf());
+            }
+        }
+    }
+    let folders = folders.into_iter().map(|folder| (folder, "/"));
+    let files = files.iter().map(|file| (PathBuf::from(file), ""));
+    folders
+        .chain(files)
+        .map(|(path, suffix)| Entry {
+            under_cwd: path.starts_with(cwd_rel),
+            path: format!("{}{suffix}", relative(&path, cwd_rel)),
+        })
+        .collect()
+}
+
+fn relative(path: &Path, cwd: &Path) -> String {
+    let path: Vec<_> = path.components().collect();
+    let cwd: Vec<_> = cwd.components().collect();
+    let common = path.iter().zip(&cwd).take_while(|(a, b)| a == b).count();
+    let parts = std::iter::repeat_n("..".into(), cwd.len() - common).chain(
+        path[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy()),
+    );
+    parts.collect::<Vec<Cow<str>>>().join("/")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Match {
+    pub entry: usize,
+    pub hit: Range<usize>,
+}
+
+fn name_start(path: &str) -> usize {
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    trimmed.rfind('/').map_or(0, |slash| slash + 1)
+}
+
+pub fn rank(entries: &[Entry], query: &str) -> Vec<Match> {
+    let query = query.to_ascii_lowercase();
+    let mut found: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(entry, e)| {
+            let lower = e.path.to_ascii_lowercase();
+            let name = name_start(&lower);
+            let (start, in_name) = match lower[name..].find(&query) {
+                Some(offset) => (name + offset, true),
+                None => (lower.find(&query)?, false),
+            };
+            let hit = start..start + query.len();
+            Some((
+                (!e.under_cwd, !in_name, e.path.len(), &e.path),
+                Match { entry, hit },
+            ))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, m)| m).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Span {
+    Folder,
+    Name,
+    Hit,
+}
+
+pub fn row_spans(path: &str, hit: Range<usize>) -> Vec<(Range<usize>, Span)> {
+    let name = name_start(path);
+    let mut cuts = vec![0, name, hit.start, hit.end, path.len()];
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|w| {
+            let piece = w[0]..w[1];
+            let span = if piece.start >= hit.start && piece.end <= hit.end {
+                Span::Hit
+            } else if piece.start >= name {
+                Span::Name
+            } else {
+                Span::Folder
+            };
+            (piece, span)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -74,5 +178,131 @@ mod tests {
         assert_eq!(insert_text("src/a.rs"), "@src/a.rs ");
         assert_eq!(insert_text("src/"), "@src/ ");
         assert_eq!(insert_text("my docs/a.md"), "@\"my docs/a.md\" ");
+    }
+
+    #[test]
+    fn relative_paths_from_cwd() {
+        assert_eq!(relative(Path::new("src/a.rs"), Path::new("")), "src/a.rs");
+        assert_eq!(relative(Path::new("src/a.rs"), Path::new("src")), "a.rs");
+        assert_eq!(
+            relative(Path::new("docs/n.md"), Path::new("src/render")),
+            "../../docs/n.md"
+        );
+    }
+
+    fn paths(entries: &[Entry]) -> Vec<(&str, bool)> {
+        let mut out: Vec<_> = entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.under_cwd))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn entries_add_folders_and_skip_cwd_and_its_parents() {
+        let files = vec!["src/x/y.rs".to_owned(), "README.md".to_owned()];
+        assert_eq!(
+            paths(&entries(Path::new("/r"), Path::new("/r"), &files)),
+            vec![
+                ("README.md", true),
+                ("src/", true),
+                ("src/x/", true),
+                ("src/x/y.rs", true)
+            ]
+        );
+        assert_eq!(
+            paths(&entries(Path::new("/r"), Path::new("/r/src"), &files)),
+            vec![("../README.md", false), ("x/", true), ("x/y.rs", true)]
+        );
+    }
+
+    fn ranked(paths: &[(&str, bool)], query: &str) -> Vec<String> {
+        let entries: Vec<Entry> = paths
+            .iter()
+            .map(|(path, under_cwd)| Entry {
+                path: (*path).into(),
+                under_cwd: *under_cwd,
+            })
+            .collect();
+        rank(&entries, query)
+            .into_iter()
+            .map(|m| entries[m.entry].path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn rank_puts_cwd_first_then_name_hits_then_short_then_alphabetical() {
+        assert_eq!(
+            ranked(&[("../side.rs", false), ("sub/side.rs", true)], "side"),
+            vec!["sub/side.rs", "../side.rs"]
+        );
+        assert_eq!(
+            ranked(
+                &[("render/a.rs", true), ("src/render_view.rs", true)],
+                "render"
+            ),
+            vec!["src/render_view.rs", "render/a.rs"]
+        );
+        assert_eq!(
+            ranked(
+                &[("b/side.rs", true), ("a/side.rs", true), ("side.rs", true)],
+                "side"
+            ),
+            vec!["side.rs", "a/side.rs", "b/side.rs"]
+        );
+    }
+
+    #[test]
+    fn rank_ignores_ascii_case_and_drops_non_matches() {
+        assert_eq!(
+            ranked(&[("sidebar.rs", true), ("main.rs", true)], "SIDE"),
+            vec!["sidebar.rs"]
+        );
+    }
+
+    #[test]
+    fn rank_hit_prefers_the_name_and_counts_bytes() {
+        let entries = vec![
+            Entry {
+                path: "side/side.rs".into(),
+                under_cwd: true,
+            },
+            Entry {
+                path: "é/side.rs".into(),
+                under_cwd: true,
+            },
+        ];
+        let hits: Vec<_> = rank(&entries, "side").into_iter().map(|m| m.hit).collect();
+        assert_eq!(hits, vec![3..7, 5..9]);
+    }
+
+    #[test]
+    fn empty_query_lists_everything() {
+        assert_eq!(
+            ranked(&[("b.rs", true), ("a.rs", true)], ""),
+            vec!["a.rs", "b.rs"]
+        );
+    }
+
+    #[test]
+    fn row_spans_split_folder_name_and_hit() {
+        assert_eq!(
+            row_spans("src/render/sidebar.rs", 11..15),
+            vec![
+                (0..11, Span::Folder),
+                (11..15, Span::Hit),
+                (15..21, Span::Name)
+            ]
+        );
+        assert_eq!(
+            row_spans("src/render/", 4..10),
+            vec![
+                (0..4, Span::Folder),
+                (4..10, Span::Hit),
+                (10..11, Span::Name)
+            ]
+        );
+        assert_eq!(row_spans("a.rs", 0..0), vec![(0..4, Span::Name)]);
     }
 }
