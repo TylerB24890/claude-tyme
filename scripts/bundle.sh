@@ -1,4 +1,5 @@
 #!/bin/sh
+source ~/.zshenv
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -12,7 +13,7 @@ cargo build --release
 
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp target/release/tyme-term "$bundle/Contents/MacOS/tyme-term"
+cp target/release/tyme-term "$bundle/Contents/MacOS/$name"
 cp assets/AppIcon.icns "$bundle/Contents/Resources/AppIcon.icns"
 cat > "$bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,7 +27,7 @@ cat > "$bundle/Contents/Info.plist" <<EOF
     <key>CFBundleIdentifier</key>
     <string>local.tyme-term</string>
     <key>CFBundleExecutable</key>
-    <string>tyme-term</string>
+    <string>$name</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
