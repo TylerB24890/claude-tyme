@@ -7,6 +7,7 @@ use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
 use crate::activity::Activity;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
+use crate::render::file_tree::{ICON, paint_page};
 use crate::render::theme::{ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT};
 use crate::selection::Selection;
 
@@ -193,7 +194,8 @@ fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, 
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("¶").monospace().color(ACCENT));
+                let (icon, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), Sense::hover());
+                paint_page(ui.painter(), icon.center(), STATUS_COLOR);
                 ui.scope(|ui| {
                     ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                     let dot = if file.dirty { " ●" } else { "" };

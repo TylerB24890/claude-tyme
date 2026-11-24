@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, FontId, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
+    self, Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
 };
 
 use crate::editor::open_file::is_markdown;
@@ -10,7 +10,7 @@ use crate::render::theme::{ACCENT, FOLDER, SELECTED, STATUS_COLOR, TEXT};
 
 const INDENT: f32 = 12.0;
 const ROW_MARGIN: i8 = 2;
-const ICON: f32 = 12.0;
+pub const ICON: f32 = 12.0;
 const ICON_STROKE: f32 = 1.2;
 const FOLD: f32 = 3.0;
 
@@ -99,26 +99,31 @@ fn paint_icon(painter: &egui::Painter, rect: Rect, node: &Node, font: &FontId) {
             ACCENT,
         );
     } else {
-        let page = Rect::from_center_size(rect.center(), vec2(ICON * 0.75, ICON));
-        let fold_x = page.right() - FOLD;
-        let fold_y = page.top() + FOLD;
-        painter.add(Shape::closed_line(
-            vec![
-                page.left_top(),
-                pos2(fold_x, page.top()),
-                pos2(page.right(), fold_y),
-                page.right_bottom(),
-                page.left_bottom(),
-            ],
-            stroke(STATUS_COLOR),
-        ));
-        painter.add(Shape::line(
-            vec![
-                pos2(fold_x, page.top()),
-                pos2(fold_x, fold_y),
-                pos2(page.right(), fold_y),
-            ],
-            stroke(STATUS_COLOR),
-        ));
+        paint_page(painter, rect.center(), STATUS_COLOR);
     }
+}
+
+pub fn paint_page(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(ICON_STROKE, color);
+    let page = Rect::from_center_size(center, vec2(ICON * 0.75, ICON));
+    let fold_x = page.right() - FOLD;
+    let fold_y = page.top() + FOLD;
+    painter.add(Shape::closed_line(
+        vec![
+            page.left_top(),
+            pos2(fold_x, page.top()),
+            pos2(page.right(), fold_y),
+            page.right_bottom(),
+            page.left_bottom(),
+        ],
+        stroke,
+    ));
+    painter.add(Shape::line(
+        vec![
+            pos2(fold_x, page.top()),
+            pos2(fold_x, fold_y),
+            pos2(page.right(), fold_y),
+        ],
+        stroke,
+    ));
 }
