@@ -107,7 +107,7 @@ impl FileTree {
     pub fn toggle(&mut self, dir: &Path) -> bool {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.to_path_buf());
-            return !self.in_repo && !self.children.contains_key(dir);
+            return !self.in_repo;
         }
         false
     }
@@ -292,7 +292,21 @@ mod tests {
         assert!(tree.toggle(Path::new("d")));
         assert!(!tree.toggle(Path::new("d")));
         tree.apply(Loaded::Dir("d".into(), vec![]));
+        assert!(tree.toggle(Path::new("d")));
+    }
+
+    #[test]
+    fn toggle_does_not_ask_to_load_inside_a_repo() {
+        let mut tree = FileTree::new(fixture("tree-toggle-repo"), true);
         assert!(!tree.toggle(Path::new("d")));
+    }
+
+    #[test]
+    fn reload_outside_a_repo_reads_the_root_and_expanded_folders() {
+        let mut tree = FileTree::new(fixture("tree-reload-non-repo"), false);
+        tree.toggle(Path::new("d"));
+        tree.reload();
+        assert_eq!(tree.loading.len(), 2);
     }
 
     #[test]

@@ -478,6 +478,13 @@ impl eframe::App for App {
             let in_repo = tab.in_repo();
             let files = tab.files();
             let shown = files.files.get(files.shown).map(|file| file.path.as_path());
+            if self
+                .trees
+                .get(&root)
+                .is_some_and(|tree| tree.in_repo != in_repo)
+            {
+                self.trees.remove(&root);
+            }
             let tree = self.trees.entry(root.clone()).or_insert_with(|| {
                 let mut tree = FileTree::new(root, in_repo);
                 tree.reload();
@@ -497,11 +504,7 @@ impl eframe::App for App {
                     bottom: INSET,
                 }))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .show(ui, |ui| {
-                            file_tree::show(ui, tree, shown, fonts.regular.clone())
-                        })
-                        .inner
+                    file_tree::show(ui, tree, shown, fonts.regular.clone())
                 })
                 .inner;
             match action {
@@ -510,7 +513,10 @@ impl eframe::App for App {
                         tree.load_dir(dir);
                     }
                 }
-                TreeAction::Open(path) => tree_open = Some(tree.root.join(path)),
+                TreeAction::Open(path) => {
+                    self.picker.close();
+                    tree_open = Some(tree.root.join(path));
+                }
                 TreeAction::None => {}
             }
         }
@@ -552,13 +558,13 @@ impl eframe::App for App {
                     egui::StrokeKind::Inside,
                 );
                 if let Some(error) = &self.open_error {
-                    egui::Panel::top("open-error")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
-                        .show(ui, |ui| {
+                    let width = panel.width() - 2.0 * STRIP_MARGIN;
+                    egui::Area::new(ui.scope_id().with("open-error"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(panel.min + egui::vec2(STRIP_MARGIN, STRIP_MARGIN))
+                        .show(&ctx, |ui| {
                             card_frame().inner_margin(STRIP_MARGIN).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_width(width - 2.0 * STRIP_MARGIN);
                                 ui.label(egui::RichText::new(error).color(ERROR));
                             });
                         });

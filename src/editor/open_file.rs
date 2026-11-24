@@ -43,7 +43,14 @@ pub struct OpenFile {
 
 impl OpenFile {
     pub fn open(path: PathBuf, label: String) -> io::Result<OpenFile> {
-        if fs::metadata(&path)?.len() > MAX_OPEN_BYTES {
+        let meta = fs::metadata(&path)?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if meta.len() > MAX_OPEN_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 "file is larger than the open limit",
@@ -303,6 +310,13 @@ mod tests {
         assert_eq!(text(io::ErrorKind::FileTooLarge), "f is larger than 1 MB.");
         assert_eq!(text(io::ErrorKind::InvalidData), "f isn't a text file.");
         assert_eq!(text(io::ErrorKind::NotFound), "Couldn't open f: x");
+    }
+
+    #[test]
+    fn directories_do_not_open() {
+        let dir = fixture("open-file-directory");
+        let err = OpenFile::open(dir, "d".into()).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
