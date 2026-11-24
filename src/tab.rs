@@ -38,6 +38,7 @@ use crate::terminal::signals::{ClaudeSignal, Signal};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const CLAUDE_COMMAND: &str = "claude";
+const CLAUDE_ICON_SIZE: f32 = 18.0;
 
 struct ClaudeMerge {
     path: PathBuf,
@@ -285,7 +286,7 @@ impl Tab {
             };
             let mut run_claude = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                run_claude = claude_button(ui, fonts.regular.clone()).clicked();
+                run_claude = claude_button(ui, egui::FontId::monospace(CLAUDE_ICON_SIZE)).clicked();
                 self.input
                     .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
             });
