@@ -4,6 +4,7 @@ pub mod editor;
 pub mod git;
 pub mod input;
 pub mod layout;
+pub mod menu;
 pub mod project_files;
 pub mod render;
 pub mod selection;

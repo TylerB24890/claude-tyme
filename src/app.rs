@@ -10,6 +10,7 @@ use crate::input::completion;
 use crate::input::picker::Picker;
 use crate::input::routing::{Shortcut, shortcut};
 use crate::layout::{Layout, Place, TabId};
+use crate::menu::AppMenu;
 use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
@@ -57,6 +58,7 @@ pub struct App {
     trees: HashMap<PathBuf, FileTree>,
     open_error: Option<String>,
     open_error_at: Instant,
+    menu: AppMenu,
 }
 
 impl App {
@@ -93,6 +95,7 @@ impl App {
             trees: HashMap::new(),
             open_error: None,
             open_error_at: Instant::now(),
+            menu: AppMenu::install(&cc.egui_ctx).map_err(std::io::Error::other)?,
         };
         app.restore(&cc.egui_ctx, &session);
         if app.tabs.is_empty() {
@@ -188,38 +191,41 @@ impl App {
             })
         });
         for found in shortcuts {
-            match found {
-                Shortcut::NewTab => {
-                    self.new_tab(ctx, self.active_dir(), Place::AfterTab(self.active))
+            self.apply_shortcut(ctx, found);
+        }
+    }
+
+    fn apply_shortcut(&mut self, ctx: &egui::Context, found: Shortcut) {
+        match found {
+            Shortcut::NewTab => self.new_tab(ctx, self.active_dir(), Place::AfterTab(self.active)),
+            Shortcut::SwitchTo(n) => {
+                if let Some(id) = self.layout.nth(n) {
+                    self.activate(id);
                 }
-                Shortcut::SwitchTo(n) => {
-                    if let Some(id) = self.layout.nth(n) {
-                        self.activate(id);
-                    }
-                }
-                Shortcut::CloseTab => {
-                    let shown = self
-                        .tabs
-                        .get(&self.active)
-                        .filter(|tab| tab.pane_focused())
-                        .map(|tab| tab.files().shown);
-                    match shown {
-                        Some(index) => self.request_close_file(self.active, index),
-                        None => self.request_close(ctx, self.active),
-                    }
-                }
-                Shortcut::Save => {
-                    if let Some(tab) = self.tabs.get_mut(&self.active) {
-                        tab.save_shown();
-                    }
-                }
-                Shortcut::OpenPicker => {
-                    if let Some(tab) = self.tabs.get(&self.active) {
-                        self.picker.open(tab.list_files().1, tab.in_repo());
-                    }
-                }
-                Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             }
+            Shortcut::CloseTab => {
+                let shown = self
+                    .tabs
+                    .get(&self.active)
+                    .filter(|tab| tab.pane_focused())
+                    .map(|tab| tab.files().shown);
+                match shown {
+                    Some(index) => self.request_close_file(self.active, index),
+                    None => self.request_close(ctx, self.active),
+                }
+            }
+            Shortcut::Save => {
+                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                    tab.save_shown();
+                }
+            }
+            Shortcut::OpenPicker => {
+                if let Some(tab) = self.tabs.get(&self.active) {
+                    self.picker.open(tab.list_files().1, tab.in_repo());
+                }
+            }
+            Shortcut::ToggleTree => self.show_tree = !self.show_tree,
+            Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 
@@ -438,6 +444,9 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = Some(Closing::Quit);
+        }
+        for found in self.menu.shortcuts() {
+            self.apply_shortcut(&ctx, found);
         }
         self.update_tabs(&ctx);
         if ctx.input(|i| i.focused)
