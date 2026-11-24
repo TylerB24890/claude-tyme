@@ -63,6 +63,8 @@ pub struct Tab {
     input: InputBox,
     completion: CompletionList,
     parked: String,
+    /// Set by the Claude button, so the shell draft moves into Claude's box instead of being parked.
+    carry_draft: bool,
     mode: Mode,
     activity: Activity,
     shell_history: History,
@@ -109,6 +111,7 @@ impl Tab {
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
             completion: CompletionList::default(),
             parked: String::new(),
+            carry_draft: false,
             mode: Mode::Starting,
             activity: Activity::Idle,
             shell_history: History::new(Vec::new()),
@@ -163,7 +166,10 @@ impl Tab {
         for signal in self.session.signals() {
             self.activity = self.activity.next(&signal);
             match &signal {
-                Signal::Prompt => self.names = load_names(&self.paths.session_dir.join("names")),
+                Signal::Prompt => {
+                    self.names = load_names(&self.paths.session_dir.join("names"));
+                    self.carry_draft = false;
+                }
                 Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
                 _ => {}
@@ -187,6 +193,11 @@ impl Tab {
         let is_claude = self.mode.is_claude();
         if was_claude != is_claude {
             self.input.swap(ctx, &mut self.parked);
+            if is_claude && self.carry_draft {
+                let draft = std::mem::take(&mut self.parked);
+                self.input.set_text(ctx, draft);
+            }
+            self.carry_draft = false;
             self.shell_history.reset();
             self.claude_history.reset();
             self.recalled = None;
@@ -290,8 +301,8 @@ impl Tab {
                 self.input
                     .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
             });
-            if run_claude && !self.submit_pending {
-                self.run_shell(CLAUDE_COMMAND);
+            if run_claude && !self.submit_pending && self.run_shell(CLAUDE_COMMAND) {
+                self.carry_draft = true;
             }
             return;
         }
