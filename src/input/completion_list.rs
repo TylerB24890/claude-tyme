@@ -207,6 +207,7 @@ fn row(
         })
         .response
         .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

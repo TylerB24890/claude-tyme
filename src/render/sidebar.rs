@@ -241,7 +241,8 @@ fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, 
             });
         })
         .response
-        .interact(Sense::click());
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let close = (shown || response.contains_pointer())
         && close_button(ui, response.rect, response.id.with("close"));
     (response, close)
@@ -450,6 +451,7 @@ fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
     })
     .response
     .interact(Sense::click_and_drag())
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn group_frame<R>(
@@ -553,7 +555,8 @@ pub fn tab_row(
             });
         })
         .response
-        .interact(Sense::click_and_drag());
+        .interact(Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let show_close = active || response.contains_pointer();
     let close = show_close && close_button(ui, response.rect, response.id.with("close"));
     (response, close)
@@ -562,7 +565,9 @@ pub fn tab_row(
 fn close_button(ui: &egui::Ui, row: egui::Rect, id: egui::Id) -> bool {
     let center = egui::pos2(row.right() - 14.0, row.center().y);
     let rect = egui::Rect::from_center_size(center, egui::vec2(CLOSE_SIZE, CLOSE_SIZE));
-    let response = ui.interact(rect, id, Sense::click());
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let color = if response.hovered() {
         ui.painter().rect_filled(rect, 4, BORDER);
         TEXT

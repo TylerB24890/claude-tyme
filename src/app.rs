@@ -72,6 +72,9 @@ impl App {
             cell_height: 16,
         };
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        cc.egui_ctx.all_styles_mut(|style| {
+            style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        });
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
             o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;

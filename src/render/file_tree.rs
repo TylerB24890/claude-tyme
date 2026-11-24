@@ -76,7 +76,8 @@ pub fn show(
                         });
                     })
                     .response
-                    .interact(Sense::click());
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if response.clicked() {
                     action = if node.is_dir {
                         TreeAction::Toggle(node.path.clone())
