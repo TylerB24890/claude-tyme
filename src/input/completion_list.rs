@@ -11,7 +11,7 @@ use crate::render::theme::{ACCENT, SELECTED, STATUS_COLOR, TEXT, card_frame};
 
 const VISIBLE_ROWS: f32 = 8.0;
 const ROW_MARGIN: i8 = 2;
-const LOADING_REPAINT: Duration = Duration::from_millis(50);
+pub(crate) const LOADING_REPAINT: Duration = Duration::from_millis(50);
 const CARD_GAP: f32 = 5.0;
 
 #[derive(Default)]
@@ -121,7 +121,6 @@ impl CompletionList {
         if self.matches.is_empty() {
             return None;
         }
-        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * f32::from(ROW_MARGIN);
         let frame = card_frame().inner_margin(4);
         let mut clicked = None;
         egui::Area::new(ui.scope_id().with("completion"))
@@ -131,36 +130,54 @@ impl CompletionList {
             .show(ui.ctx(), |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(card.width() - frame.total_margin().sum().x);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ScrollArea::vertical()
-                        .max_height(VISIBLE_ROWS * row_height)
-                        .show_rows(ui, row_height, self.matches.len(), |ui, range| {
-                            if self.scroll_pending {
-                                let top = ui.max_rect().top()
-                                    + (self.selected as f32 - range.start as f32) * row_height;
-                                let rect = egui::Rect::from_x_y_ranges(
-                                    ui.max_rect().x_range(),
-                                    top..=top + row_height,
-                                );
-                                ui.scroll_to_rect(rect, None);
-                                self.scroll_pending = false;
-                            }
-                            for index in range {
-                                let found = &self.matches[index];
-                                let path = &self.entries[found.entry].path;
-                                let selected = index == self.selected;
-                                if row(ui, path, found, &font, selected).clicked() {
-                                    clicked = Some(index);
-                                }
-                            }
-                        });
+                    clicked = rows(
+                        ui,
+                        &self.entries,
+                        &self.matches,
+                        self.selected,
+                        self.scroll_pending,
+                        &font,
+                    );
+                    self.scroll_pending = false;
                 });
             });
         clicked
     }
 }
 
-pub(crate) fn row(
+/// Returns the index of the clicked row. `scroll` brings the selected row into view.
+pub(crate) fn rows(
+    ui: &mut egui::Ui,
+    entries: &[Entry],
+    matches: &[Match],
+    selected: usize,
+    scroll: bool,
+    font: &FontId,
+) -> Option<usize> {
+    let row_height = ui.fonts_mut(|f| f.row_height(font)) + 2.0 * f32::from(ROW_MARGIN);
+    let mut clicked = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ScrollArea::vertical()
+        .max_height(VISIBLE_ROWS * row_height)
+        .show_rows(ui, row_height, matches.len(), |ui, range| {
+            if scroll {
+                let top = ui.max_rect().top() + (selected as f32 - range.start as f32) * row_height;
+                let rect =
+                    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + row_height);
+                ui.scroll_to_rect(rect, None);
+            }
+            for index in range {
+                let found = &matches[index];
+                let path = &entries[found.entry].path;
+                if row(ui, path, found, font, index == selected).clicked() {
+                    clicked = Some(index);
+                }
+            }
+        });
+    clicked
+}
+
+fn row(
     ui: &mut egui::Ui,
     path: &str,
     found: &Match,

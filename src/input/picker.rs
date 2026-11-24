@@ -1,18 +1,14 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
 
-use eframe::egui::{self, FontId, Key, Modifiers, ScrollArea};
+use eframe::egui::{self, FontId, Key, Modifiers};
 
 use super::completion::{Entry, Match, rank};
-use super::completion_list::row;
+use super::completion_list::{LOADING_REPAINT, rows};
 use crate::project_files::WALK_LIMIT;
 use crate::render::theme::{STATUS_COLOR, card_frame};
 
-const VISIBLE_ROWS: f32 = 8.0;
-const ROW_MARGIN: f32 = 2.0;
 const WIDTH_RATIO: f32 = 0.6;
 const TOP_GAP: f32 = 12.0;
-const LOADING_REPAINT: Duration = Duration::from_millis(50);
 
 pub fn files_only(entries: Vec<Entry>) -> Vec<Entry> {
     entries
@@ -85,7 +81,6 @@ impl Picker {
         }
         let mut chosen = enter.then_some(self.selected);
 
-        let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ROW_MARGIN;
         let frame = card_frame().inner_margin(8);
         let width = panel.width() * WIDTH_RATIO;
         egui::Area::new(ui.scope_id().with("picker"))
@@ -108,27 +103,17 @@ impl Picker {
                         self.matches = rank(&self.entries, &self.query);
                         self.selected = 0;
                     }
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ScrollArea::vertical()
-                        .max_height(VISIBLE_ROWS * row_height)
-                        .show_rows(ui, row_height, self.matches.len(), |ui, range| {
-                            if self.selected != before || input.changed() {
-                                let top = ui.max_rect().top()
-                                    + (self.selected as f32 - range.start as f32) * row_height;
-                                let rect = egui::Rect::from_x_y_ranges(
-                                    ui.max_rect().x_range(),
-                                    top..=top + row_height,
-                                );
-                                ui.scroll_to_rect(rect, None);
-                            }
-                            for index in range {
-                                let found = &self.matches[index];
-                                let path = &self.entries[found.entry].path;
-                                if row(ui, path, found, &font, index == self.selected).clicked() {
-                                    chosen = Some(index);
-                                }
-                            }
-                        });
+                    let scroll = self.selected != before || input.changed();
+                    if let Some(index) = rows(
+                        ui,
+                        &self.entries,
+                        &self.matches,
+                        self.selected,
+                        scroll,
+                        &font,
+                    ) {
+                        chosen = Some(index);
+                    }
                     if self.capped {
                         ui.label(
                             egui::RichText::new("Showing the first 10,000 files.")
