@@ -34,6 +34,7 @@ pub struct OpenFile {
     pub text: String,
     pub mode: ViewMode,
     pub notice: Notice,
+    pub pending: Option<Backups>,
     base: String,
     modified: Option<SystemTime>,
 }
@@ -49,6 +50,7 @@ impl OpenFile {
             text,
             mode: ViewMode::Preview,
             notice: Notice::None,
+            pending: None,
             modified,
         })
     }
@@ -59,7 +61,9 @@ impl OpenFile {
 
     pub fn check_disk(&mut self) {
         if !self.path.exists() {
-            self.notice = Notice::Deleted;
+            if matches!(self.notice, Notice::None | Notice::ChangedOnDisk) {
+                self.notice = Notice::Deleted;
+            }
             return;
         }
         if modified_time(&self.path) == self.modified {
@@ -299,6 +303,18 @@ mod tests {
         file.check_disk();
         assert_eq!(file.notice, Notice::Deleted);
         assert_eq!(file.text, "old");
+    }
+
+    #[test]
+    fn deleted_file_keeps_a_merging_notice() {
+        let dir = fixture("open-file-deleted-merging");
+        let path = dir.join("a.md");
+        fs::write(&path, "old").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.notice = Notice::Merging;
+        fs::remove_file(&path).unwrap();
+        file.check_disk();
+        assert_eq!(file.notice, Notice::Merging);
     }
 
     #[test]

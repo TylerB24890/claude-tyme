@@ -12,7 +12,7 @@ use eframe::egui;
 use egui_commonmark::CommonMarkCache;
 
 use crate::activity::Activity;
-use crate::editor::merge::Backups;
+use crate::editor::merge::{self, claude_command, merge_prompt, merge_succeeded};
 use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome};
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
@@ -37,6 +37,13 @@ use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::Signal;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+struct ClaudeMerge {
+    path: PathBuf,
+    before: String,
+    prompt: String,
+    exited_ok: Receiver<bool>,
+}
 
 pub enum TabEvent {
     Exit,
@@ -72,7 +79,7 @@ pub struct Tab {
     markdown: CommonMarkCache,
     pane_focused: bool,
     merges: usize,
-    pending_merge: Option<Backups>,
+    claude_merges: Vec<ClaudeMerge>,
     last_check: Option<Instant>,
 }
 
@@ -120,7 +127,7 @@ impl Tab {
             markdown: CommonMarkCache::default(),
             pane_focused: false,
             merges: 0,
-            pending_merge: None,
+            claude_merges: Vec::new(),
             last_check: None,
         })
     }
@@ -183,6 +190,7 @@ impl Tab {
             self.claude_history = History::new(entries);
         }
         self.check_files(ctx);
+        self.finish_merges(ctx);
         tab_events
     }
 
@@ -314,14 +322,83 @@ impl Tab {
                 if let Err(err) = file.overwrite() {
                     file.notice = save_failed(&err);
                 }
-                self.pending_merge = None;
+                file.pending = None;
             }
             PaneAction::Cancel => {
                 file.notice = Notice::ChangedOnDisk;
-                self.pending_merge = None;
+                file.pending = None;
             }
-            PaneAction::MergeWithClaude | PaneAction::None => {}
+            PaneAction::MergeWithClaude => {
+                let Some(backups) = &file.pending else {
+                    return;
+                };
+                let prompt = merge_prompt(&file.path, backups);
+                let before = std::fs::read_to_string(&file.path).unwrap_or_default();
+                file.notice = Notice::Merging;
+                let path = file.path.clone();
+                self.start_merge(ui.ctx(), path, before, prompt);
+            }
+            PaneAction::None => {}
         }
+    }
+
+    fn start_merge(&mut self, ctx: &egui::Context, path: PathBuf, before: String, prompt: String) {
+        let shell =
+            std::env::var_os("SHELL").map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from);
+        let root = self.project_root();
+        let mut command = claude_command(&shell, &[&self.paths.session_dir, &root]);
+        command.current_dir(&self.cwd);
+        let (ctx, job_prompt) = (ctx.clone(), prompt.clone());
+        let exited_ok = in_background(move || {
+            let exited_ok = merge::run(command, &job_prompt);
+            ctx.request_repaint();
+            exited_ok
+        });
+        self.claude_merges.push(ClaudeMerge {
+            path,
+            before,
+            prompt,
+            exited_ok,
+        });
+    }
+
+    fn finish_merges(&mut self, ctx: &egui::Context) {
+        for claude_merge in std::mem::take(&mut self.claude_merges) {
+            match claude_merge.exited_ok.try_recv() {
+                Ok(exited_ok) => self.finish_merge(ctx, &claude_merge, exited_ok),
+                Err(_) => self.claude_merges.push(claude_merge),
+            }
+        }
+    }
+
+    fn finish_merge(&mut self, ctx: &egui::Context, claude_merge: &ClaudeMerge, exited_ok: bool) {
+        let Some(file) = self
+            .files
+            .files
+            .iter_mut()
+            .find(|file| file.path == claude_merge.path)
+        else {
+            return;
+        };
+        let after = std::fs::read_to_string(&file.path).ok();
+        if merge_succeeded(exited_ok, &claude_merge.before, after.as_deref())
+            && file.reload().is_ok()
+        {
+            if let Some(backups) = file.pending.take() {
+                let _ = std::fs::remove_file(backups.mine);
+                let _ = std::fs::remove_file(backups.base);
+            }
+            return;
+        }
+        let reason =
+            if self.mode == Mode::Claude(ClaudeBox::Visible) && self.input.text().is_empty() {
+                self.input.set_text(ctx, claude_merge.prompt.clone());
+                "Claude couldn't merge. The prompt is in the input box."
+            } else {
+                ctx.copy_text(claude_merge.prompt.clone());
+                "Claude couldn't merge. The prompt was copied to the clipboard."
+            };
+        file.notice = Notice::MergeFailed(reason.to_owned());
     }
 
     pub fn save_shown(&mut self) {
@@ -330,9 +407,7 @@ impl Tab {
         };
         self.merges += 1;
         let stem = format!("merge-{}", self.merges);
-        if let Some(backups) = save_file(file, &self.paths.session_dir, &stem) {
-            self.pending_merge = Some(backups);
-        }
+        save_file(file, &self.paths.session_dir, &stem);
     }
 
     fn check_files(&mut self, ctx: &egui::Context) {
@@ -521,11 +596,14 @@ impl Tab {
         self.completion.load(root, entries);
     }
 
-    pub fn list_files(&self) -> (PathBuf, Receiver<Vec<completion::Entry>>) {
-        let root = self
-            .repo
+    fn project_root(&self) -> PathBuf {
+        self.repo
             .as_ref()
-            .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone());
+            .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone())
+    }
+
+    pub fn list_files(&self) -> (PathBuf, Receiver<Vec<completion::Entry>>) {
+        let root = self.project_root();
         let in_repo = self.repo.is_some();
         let (job_root, cwd) = (root.clone(), self.cwd.clone());
         let entries = in_background(move || {
@@ -596,14 +674,14 @@ fn save_failed(err: &io::Error) -> Notice {
     Notice::MergeFailed(format!("Couldn't save: {err}"))
 }
 
-fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) -> Option<Backups> {
+fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
+    if file.notice == Notice::Merging {
+        return;
+    }
     match file.save(scratch, stem) {
-        Ok(SaveOutcome::Conflict(backups)) => Some(backups),
-        Ok(_) => None,
-        Err(err) => {
-            file.notice = save_failed(&err);
-            None
-        }
+        Ok(SaveOutcome::Conflict(backups)) => file.pending = Some(backups),
+        Ok(_) => {}
+        Err(err) => file.notice = save_failed(&err),
     }
 }
 
@@ -686,16 +764,36 @@ mod tests {
         );
     }
 
-    #[test]
-    fn save_file_returns_backups_on_conflict() {
-        let dir = fixture("save-conflict");
-        let path = dir.join("a.md");
+    fn conflicted_file(dir: &Path, name: &str) -> OpenFile {
+        let path = dir.join(name);
         std::fs::write(&path, "one\n").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = OpenFile::open(path.clone(), name.into()).unwrap();
         file.text = "mine\n".into();
         std::fs::write(&path, "theirs\n").unwrap();
-        assert!(save_file(&mut file, &dir, "merge-1").is_some());
-        assert_eq!(file.notice, Notice::Conflict);
+        file
+    }
+
+    #[test]
+    fn save_file_keeps_backups_on_each_file() {
+        let dir = fixture("save-conflict");
+        let mut a = conflicted_file(&dir, "a.md");
+        let mut b = conflicted_file(&dir, "b.md");
+        save_file(&mut a, &dir, "merge-1");
+        save_file(&mut b, &dir, "merge-2");
+        assert_eq!(a.notice, Notice::Conflict);
+        assert_eq!(a.pending.unwrap().mine, dir.join("merge-1-mine.md"));
+        assert_eq!(b.pending.unwrap().mine, dir.join("merge-2-mine.md"));
+    }
+
+    #[test]
+    fn save_file_does_nothing_while_merging() {
+        let dir = fixture("save-merging");
+        let mut file = conflicted_file(&dir, "a.md");
+        file.notice = Notice::Merging;
+        save_file(&mut file, &dir, "merge-1");
+        assert_eq!(file.notice, Notice::Merging);
+        assert!(file.pending.is_none());
+        assert!(!dir.join("merge-1-mine.md").exists());
     }
 
     #[test]
@@ -707,7 +805,8 @@ mod tests {
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
         file.text = "mine\n".into();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        assert!(save_file(&mut file, &dir, "merge-1").is_none());
+        save_file(&mut file, &dir, "merge-1");
+        assert!(file.pending.is_none());
         assert!(
             matches!(&file.notice, Notice::MergeFailed(text) if text.starts_with("Couldn't save: "))
         );
