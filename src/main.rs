@@ -6,7 +6,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_icon(egui::IconData::default())
-            .with_inner_size([2000.0, 1300.0])
+            .with_inner_size([1900.0, 1270.0])
             .with_min_inner_size([400.0, 200.0])
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
