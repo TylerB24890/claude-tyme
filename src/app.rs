@@ -224,7 +224,9 @@ impl App {
                 }
             }
             Shortcut::OpenPicker => {
-                if let Some(tab) = self.tabs.get(&self.active) {
+                if self.picker.is_open() {
+                    self.picker.close();
+                } else if let Some(tab) = self.tabs.get(&self.active) {
                     self.picker.open(tab.list_files().1, tab.in_repo());
                 }
             }
