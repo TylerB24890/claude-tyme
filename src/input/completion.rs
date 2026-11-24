@@ -67,7 +67,7 @@ pub fn entries(root: &Path, cwd: &Path, files: &[String]) -> Vec<Entry> {
         .collect()
 }
 
-fn relative(path: &Path, cwd: &Path) -> String {
+pub(crate) fn relative(path: &Path, cwd: &Path) -> String {
     let path: Vec<_> = path.components().collect();
     let cwd: Vec<_> = cwd.components().collect();
     let common = path.iter().zip(&cwd).take_while(|(a, b)| a == b).count();

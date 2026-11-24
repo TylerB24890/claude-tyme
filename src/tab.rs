@@ -34,7 +34,7 @@ use crate::session::support_dir;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::claude_submit;
 use crate::terminal::session::{GridSize, Session};
-use crate::terminal::signals::Signal;
+use crate::terminal::signals::{ClaudeSignal, Signal};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -50,6 +50,7 @@ pub enum TabEvent {
     Title(String),
     ResetTitle,
     Attention,
+    FilesChanged,
 }
 
 pub struct Tab {
@@ -166,6 +167,12 @@ impl Tab {
             }
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
                 self.repo = repo_info(&self.cwd);
+            }
+            if matches!(
+                signal,
+                Signal::Prompt | Signal::Cwd(_) | Signal::Claude(ClaudeSignal::Stop)
+            ) {
+                tab_events.push(TabEvent::FilesChanged);
             }
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
@@ -594,15 +601,19 @@ impl Tab {
         self.completion.load(root, entries);
     }
 
-    fn project_root(&self) -> PathBuf {
+    pub fn project_root(&self) -> PathBuf {
         self.repo
             .as_ref()
             .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone())
     }
 
+    pub fn in_repo(&self) -> bool {
+        self.repo.is_some()
+    }
+
     pub fn list_files(&self) -> (PathBuf, Receiver<Vec<completion::Entry>>) {
         let root = self.project_root();
-        let in_repo = self.repo.is_some();
+        let in_repo = self.in_repo();
         let (job_root, cwd) = (root.clone(), self.cwd.clone());
         let entries = in_background(move || {
             completion::entries(&job_root, &cwd, &project_files::list(&job_root, in_repo))

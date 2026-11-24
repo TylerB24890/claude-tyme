@@ -133,6 +133,7 @@ impl FileTree {
 
     pub fn reload(&mut self) {
         if self.in_repo {
+            self.loading.clear();
             let root = self.root.clone();
             self.loading.push(in_background(move || {
                 Loaded::All(group_paths(&project_files::list(&root, true)))
@@ -303,6 +304,15 @@ mod tests {
         assert!(row_list(&tree).contains(&("b.rs".to_string(), 1)));
         tree.apply(all(&["c.md"]));
         assert_eq!(row_list(&tree), [("c.md".to_string(), 0)]);
+    }
+
+    #[test]
+    fn repo_reload_drops_older_pending_jobs() {
+        let mut tree = FileTree::new(fixture("tree-stale"), true);
+        let (_sender, stale) = std::sync::mpsc::channel();
+        tree.loading.push(stale);
+        tree.reload();
+        assert_eq!(tree.loading.len(), 1);
     }
 
     #[test]

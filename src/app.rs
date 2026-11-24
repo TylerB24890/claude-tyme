@@ -1,16 +1,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::editor::tree::FileTree;
+use crate::input::completion;
 use crate::input::picker::Picker;
 use crate::input::routing::{Shortcut, shortcut};
 use crate::layout::{Layout, Place, TabId};
+use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::sidebar::{self, Rename, SidebarAction};
-use crate::render::theme::{BACKGROUND, BORDER, WINDOW, card_frame};
+use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::selection::Selection;
 use crate::session::{Entry, Session};
 use crate::tab::{Tab, TabEvent};
@@ -25,6 +29,8 @@ const SIDEBAR_WIDTH: f32 = 220.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
+const TREE_POLL: Duration = Duration::from_millis(50);
+const OPEN_ERROR_SHOWN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Closing {
@@ -43,6 +49,10 @@ pub struct App {
     selection: Selection,
     renaming: Option<Rename>,
     picker: Picker,
+    show_tree: bool,
+    trees: HashMap<PathBuf, FileTree>,
+    open_error: Option<String>,
+    open_error_at: Instant,
 }
 
 impl App {
@@ -74,6 +84,10 @@ impl App {
             selection: Selection::default(),
             renaming: None,
             picker: Picker::default(),
+            show_tree: true,
+            trees: HashMap::new(),
+            open_error: None,
+            open_error_at: Instant::now(),
         };
         app.restore(&cc.egui_ctx, &session);
         if app.tabs.is_empty() {
@@ -121,6 +135,11 @@ impl App {
                     }
                     TabEvent::ResetTitle if *id == self.active => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Title(APP_NAME.into()))
+                    }
+                    TabEvent::FilesChanged => {
+                        if let Some(tree) = self.trees.get_mut(&tab.project_root()) {
+                            tree.reload();
+                        }
                     }
                     TabEvent::Attention if !ctx.input(|i| i.focused) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -194,6 +213,7 @@ impl App {
                         self.picker.open(tab.list_files().1);
                     }
                 }
+                Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             }
         }
     }
@@ -253,6 +273,24 @@ impl App {
         self.tabs
             .get(&self.active)
             .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
+        let Some(tab) = self.tabs.get_mut(&self.active) else {
+            return;
+        };
+        let opened = std::fs::canonicalize(&path).and_then(|full| {
+            let cwd = std::fs::canonicalize(tab.cwd())?;
+            let label = completion::relative(&full, &cwd);
+            tab.files_mut().open(full, label)
+        });
+        match opened {
+            Ok(()) => self.open_error = None,
+            Err(err) => {
+                self.open_error = Some(err.to_string());
+                self.open_error_at = Instant::now();
+            }
+        }
     }
 
     fn new_tab(&mut self, ctx: &egui::Context, dir: PathBuf, place: Place) {
@@ -424,6 +462,63 @@ impl eframe::App for App {
             self.apply_sidebar(&ctx, action);
         }
 
+        let mut tree_open = None;
+        if self.show_tree
+            && let Some(tab) = self.tabs.get(&self.active)
+        {
+            let root = tab.project_root();
+            let in_repo = tab.in_repo();
+            let files = tab.files();
+            let shown = files.files.get(files.shown).map(|file| file.path.as_path());
+            let tree = self.trees.entry(root.clone()).or_insert_with(|| {
+                let mut tree = FileTree::new(root, in_repo);
+                tree.reload();
+                tree
+            });
+            if tree.receive() {
+                ctx.request_repaint_after(TREE_POLL);
+            }
+            let action = egui::Panel::left("file-tree")
+                .resizable(true)
+                .default_size(SIDEBAR_WIDTH)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
+                    left: 0,
+                    right: INSET,
+                    top: INSET,
+                    bottom: INSET,
+                }))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| {
+                            file_tree::show(ui, tree, shown, fonts.regular.clone())
+                        })
+                        .inner
+                })
+                .inner;
+            match action {
+                TreeAction::Toggle(dir) => {
+                    if tree.toggle(&dir) {
+                        tree.load_dir(dir);
+                    }
+                }
+                TreeAction::Open(path) => tree_open = Some(tree.root.join(path)),
+                TreeAction::None => {}
+            }
+        }
+        if let Some(path) = tree_open {
+            self.open_path(path);
+        }
+
+        if self.open_error.is_some() {
+            let left = OPEN_ERROR_SHOWN.saturating_sub(self.open_error_at.elapsed());
+            if left.is_zero() {
+                self.open_error = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
                 left: 0,
@@ -448,6 +543,18 @@ impl eframe::App for App {
                     egui::Stroke::new(1.0, BORDER),
                     egui::StrokeKind::Inside,
                 );
+                if let Some(error) = &self.open_error {
+                    egui::Panel::top("open-error")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
+                        .show(ui, |ui| {
+                            card_frame().inner_margin(STRIP_MARGIN).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(error).color(ERROR));
+                            });
+                        });
+                }
                 let mut close_shown = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
                     if pressed_in(panel) || self.renaming.is_some() || self.picker.is_open() {
@@ -513,11 +620,8 @@ impl eframe::App for App {
                         }
                     });
             });
-        if let Some(path) = chosen
-            && let Some(tab) = self.tabs.get_mut(&self.active)
-            && let Ok(full) = std::fs::canonicalize(tab.cwd().join(&path))
-        {
-            let _ = tab.files_mut().open(full, path);
+        if let Some(path) = chosen {
+            self.open_path(self.active_dir().join(path));
         }
     }
 }
