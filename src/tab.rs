@@ -736,7 +736,9 @@ fn load_history(
     in_background(move || std::fs::read(&path).map(parse).unwrap_or_default())
 }
 
-fn in_background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub(crate) fn in_background<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let _ = sender.send(job());
