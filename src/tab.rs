@@ -305,9 +305,10 @@ impl Tab {
             .show(ui, rect, &mut self.session, palette, fonts, show_cursor);
     }
 
-    pub fn show_pane(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
+    /// Returns true when the shown file's close button was clicked; closing may need a prompt, which App owns.
+    pub fn show_pane(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) -> bool {
         let Some(file) = self.files.shown_mut() else {
-            return;
+            return false;
         };
         let action = file_pane::show(
             ui,
@@ -330,15 +331,17 @@ impl Tab {
             }
             PaneAction::MergeWithClaude => {
                 let Some(prompt) = merge_prompt_for(file) else {
-                    return;
+                    return false;
                 };
                 let before = std::fs::read_to_string(&file.path).unwrap_or_default();
                 file.notice = Notice::Merging;
                 let path = file.path.clone();
                 self.start_merge(ui.ctx(), path, before, prompt);
             }
+            PaneAction::Close => return true,
             PaneAction::None => {}
         }
+        false
     }
 
     fn start_merge(&mut self, ctx: &egui::Context, path: PathBuf, before: String, prompt: String) {

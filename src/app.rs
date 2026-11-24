@@ -448,6 +448,7 @@ impl eframe::App for App {
                     egui::Stroke::new(1.0, BORDER),
                     egui::StrokeKind::Inside,
                 );
+                let mut close_shown = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
                     if pressed_in(panel) || self.renaming.is_some() || self.picker.is_open() {
                         tab.set_pane_focused(false);
@@ -461,11 +462,18 @@ impl eframe::App for App {
                                 if pressed_in(ui.max_rect()) {
                                     tab.set_pane_focused(true);
                                 }
-                                egui::Frame::NONE
+                                let close = egui::Frame::NONE
                                     .inner_margin(GRID_MARGIN)
-                                    .show(ui, |ui| tab.show_pane(ui, &fonts));
+                                    .show(ui, |ui| tab.show_pane(ui, &fonts))
+                                    .inner;
+                                if close {
+                                    close_shown = Some(tab.files().shown);
+                                }
                             });
                     }
+                }
+                if let Some(index) = close_shown {
+                    self.request_close_file(self.active, index);
                 }
                 let strip = egui::Panel::bottom("strip")
                     .resizable(false)

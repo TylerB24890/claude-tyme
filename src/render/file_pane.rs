@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align, EventFilter, FontId, Layout, ScrollArea, Sense, TextEdit};
+use eframe::egui::{self, Align, Button, EventFilter, FontId, Layout, ScrollArea, Sense, TextEdit};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::editor::open_file::{Notice, OpenFile, ViewMode};
@@ -17,6 +17,7 @@ pub enum PaneAction {
     Overwrite,
     Cancel,
     MergeWithClaude,
+    Close,
 }
 
 /// The editor and the preview share one id, so the pane keeps focus when the mode switches.
@@ -29,14 +30,19 @@ pub fn show(
     focused: bool,
 ) -> PaneAction {
     let id = egui::Id::unique(("file-pane", tab.0, &file.path));
-    ui.horizontal(|ui| {
-        let dot = if file.dirty() { " ●" } else { "" };
-        ui.label(format!("{}{dot}", file.label));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
-            ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
-        });
-    });
+    let close = ui
+        .horizontal(|ui| {
+            let dot = if file.dirty() { " ●" } else { "" };
+            ui.label(format!("{}{dot}", file.label));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = ui.add(Button::new("×").frame(false)).clicked();
+                ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
+                ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
+                close
+            })
+            .inner
+        })
+        .inner;
     ui.separator();
     let action = notice_bar(ui, &file.notice);
     let response = match file.mode {
@@ -73,7 +79,7 @@ pub fn show(
     } else {
         response.request_focus();
     }
-    action
+    if close { PaneAction::Close } else { action }
 }
 
 fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
