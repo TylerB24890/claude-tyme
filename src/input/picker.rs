@@ -5,7 +5,8 @@ use eframe::egui::{self, FontId, Key, Modifiers, ScrollArea};
 
 use super::completion::{Entry, Match, rank};
 use super::completion_list::row;
-use crate::render::theme::card_frame;
+use crate::project_files::WALK_LIMIT;
+use crate::render::theme::{STATUS_COLOR, card_frame};
 
 const VISIBLE_ROWS: f32 = 8.0;
 const ROW_MARGIN: f32 = 2.0;
@@ -20,6 +21,10 @@ pub fn files_only(entries: Vec<Entry>) -> Vec<Entry> {
         .collect()
 }
 
+fn capped(entries: &[Entry], in_repo: bool) -> bool {
+    !in_repo && entries.iter().filter(|e| !e.path.ends_with('/')).count() == WALK_LIMIT
+}
+
 #[derive(Default)]
 pub struct Picker {
     open: bool,
@@ -28,12 +33,15 @@ pub struct Picker {
     loading: Option<Receiver<Vec<Entry>>>,
     matches: Vec<Match>,
     selected: usize,
+    in_repo: bool,
+    capped: bool,
 }
 
 impl Picker {
-    pub fn open(&mut self, entries: Receiver<Vec<Entry>>) {
+    pub fn open(&mut self, entries: Receiver<Vec<Entry>>, in_repo: bool) {
         *self = Picker {
             open: true,
+            in_repo,
             loading: Some(entries),
             ..Picker::default()
         };
@@ -121,6 +129,13 @@ impl Picker {
                                 }
                             }
                         });
+                    if self.capped {
+                        ui.label(
+                            egui::RichText::new("Showing the first 10,000 files.")
+                                .font(font.clone())
+                                .color(STATUS_COLOR),
+                        );
+                    }
                 });
             });
 
@@ -138,6 +153,7 @@ impl Picker {
         };
         match receiver.try_recv() {
             Ok(entries) => {
+                self.capped = capped(&entries, self.in_repo);
                 self.entries = files_only(entries);
                 self.matches = rank(&self.entries, &self.query);
                 self.selected = self.selected.min(self.matches.len().saturating_sub(1));
@@ -152,6 +168,24 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_only_outside_a_repo_at_the_walk_limit() {
+        let files: Vec<Entry> = (0..WALK_LIMIT)
+            .map(|i| Entry {
+                path: format!("f{i}"),
+                under_cwd: true,
+            })
+            .collect();
+        let mut with_folder = files.clone();
+        with_folder.push(Entry {
+            path: "d/".into(),
+            under_cwd: true,
+        });
+        assert!(capped(&with_folder, false));
+        assert!(!capped(&with_folder, true));
+        assert!(!capped(&files[1..], false));
+    }
 
     #[test]
     fn files_only_drops_folders() {

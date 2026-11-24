@@ -211,7 +211,7 @@ impl App {
                 }
                 Shortcut::OpenPicker => {
                     if let Some(tab) = self.tabs.get(&self.active) {
-                        self.picker.open(tab.list_files().1);
+                        self.picker.open(tab.list_files().1, tab.in_repo());
                     }
                 }
                 Shortcut::ToggleTree => self.show_tree = !self.show_tree,
