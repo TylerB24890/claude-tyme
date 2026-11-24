@@ -137,6 +137,9 @@ impl OpenFiles {
     }
 
     pub fn close(&mut self, index: usize) {
+        if index >= self.files.len() {
+            return;
+        }
         self.files.remove(index);
         if self.shown > index {
             self.shown -= 1;
@@ -209,6 +212,14 @@ mod tests {
         assert!(files.files.is_empty());
         assert_eq!(files.shown, 0);
         assert!(files.shown_mut().is_none());
+    }
+
+    #[test]
+    fn closing_an_index_out_of_range_changes_nothing() {
+        let mut files = open_files("open-files-close-range", &["a.md", "b.md"]);
+        files.close(5);
+        assert_eq!(files.files.len(), 2);
+        assert_eq!(files.shown, 1);
     }
 
     #[test]

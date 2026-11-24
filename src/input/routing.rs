@@ -119,6 +119,31 @@ pub fn route_frame(
     }
 }
 
+/// While the file pane has focus only Cmd+I is routed, so it still toggles the box.
+pub fn route_toggles(events: &mut Vec<Event>, mut mode: Mode) -> Mode {
+    events.retain(|event| {
+        let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        let input = Input::Key {
+            key: *key,
+            mods: *modifiers,
+        };
+        if route(mode, &input, BoxState::default(), TermMode::empty()) != Route::Toggle {
+            return true;
+        }
+        mode = mode.next(&ModeEvent::Toggle);
+        false
+    });
+    mode
+}
+
 pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
     if !is_cmd_only(&mods) {
         return None;
@@ -504,6 +529,21 @@ mod tests {
         let mut events = events;
         let frame = route_frame(&mut events, mode, state, TermMode::empty(), false);
         (frame, events)
+    }
+
+    #[test]
+    fn route_toggles_takes_only_cmd_i() {
+        let cmd_i = egui::Event::Key {
+            key: Key::I,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: CMD,
+        };
+        let mut events = vec![typed("i"), cmd_i, press(Key::A)];
+        let mode = route_toggles(&mut events, SHELL_ON);
+        assert_eq!(mode, Mode::Shell { box_on: false });
+        assert_eq!(events, vec![typed("i"), press(Key::A)]);
     }
 
     #[test]

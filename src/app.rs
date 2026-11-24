@@ -132,7 +132,15 @@ impl App {
             }
         }
         for id in exited {
-            self.close_tab(ctx, id);
+            if self
+                .tabs
+                .get(&id)
+                .is_some_and(|tab| tab.files().has_unsaved())
+            {
+                self.closing = Some(Closing::Tab(id));
+            } else {
+                self.close_tab(ctx, id);
+            }
         }
     }
 
@@ -165,7 +173,17 @@ impl App {
                         self.activate(id);
                     }
                 }
-                Shortcut::CloseTab => self.request_close(ctx, self.active),
+                Shortcut::CloseTab => {
+                    let shown = self
+                        .tabs
+                        .get(&self.active)
+                        .filter(|tab| tab.pane_focused())
+                        .map(|tab| tab.files().shown);
+                    match shown {
+                        Some(index) => self.request_close_file(self.active, index),
+                        None => self.request_close(ctx, self.active),
+                    }
+                }
                 Shortcut::OpenPicker => {
                     if let Some(tab) = self.tabs.get(&self.active) {
                         self.picker.open(tab.list_files().1);
@@ -250,7 +268,10 @@ impl App {
         let Some(tab) = self.tabs.get_mut(&id) else {
             return;
         };
-        if tab.files().files[index].dirty() {
+        let Some(file) = tab.files().files.get(index) else {
+            return;
+        };
+        if file.dirty() {
             self.closing = Some(Closing::File(id, index));
         } else {
             tab.files_mut().close(index);
@@ -392,13 +413,41 @@ impl eframe::App for App {
                 bottom: INSET,
             }))
             .show(ui, |ui| {
+                let panel = ui.max_rect();
+                let pressed_in = |rect: egui::Rect| {
+                    ctx.input(|i| {
+                        i.pointer.any_pressed()
+                            && i.pointer
+                                .press_origin()
+                                .is_some_and(|pos| rect.contains(pos))
+                    })
+                };
                 ui.painter().rect(
-                    ui.max_rect(),
+                    panel,
                     RADIUS,
                     BACKGROUND,
                     egui::Stroke::new(1.0, BORDER),
                     egui::StrokeKind::Inside,
                 );
+                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                    if pressed_in(panel) || self.renaming.is_some() || self.picker.is_open() {
+                        tab.set_pane_focused(false);
+                    }
+                    if !tab.files().files.is_empty() {
+                        egui::Panel::right("file-pane")
+                            .resizable(true)
+                            .default_size(ui.available_width() / 2.0)
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| {
+                                if pressed_in(ui.max_rect()) {
+                                    tab.set_pane_focused(true);
+                                }
+                                egui::Frame::NONE
+                                    .inner_margin(GRID_MARGIN)
+                                    .show(ui, |ui| tab.show_pane(ui, &fonts));
+                            });
+                    }
+                }
                 let strip = egui::Panel::bottom("strip")
                     .resizable(false)
                     .show_separator_line(false)
@@ -419,13 +468,9 @@ impl eframe::App for App {
                             tab.show_completion(ui, card, &fonts);
                         }
                     });
-                let pressed_in_strip = ctx.input(|i| {
-                    i.pointer.any_pressed()
-                        && i.pointer
-                            .press_origin()
-                            .is_some_and(|pos| strip.response.rect.contains(pos))
-                });
-                if pressed_in_strip && let Some(tab) = self.tabs.get_mut(&self.active) {
+                if pressed_in(strip.response.rect)
+                    && let Some(tab) = self.tabs.get_mut(&self.active)
+                {
                     tab.clear_selection();
                 }
 
@@ -435,10 +480,8 @@ impl eframe::App for App {
                         let rect = ui.available_rect_before_wrap();
                         chosen = self.picker.show(ui, rect, fonts.regular.clone());
                         self.size = grid_size(rect, &fonts);
-                        for tab in self.tabs.values_mut() {
-                            tab.fit(self.size);
-                        }
                         if let Some(tab) = self.tabs.get_mut(&self.active) {
+                            tab.fit(self.size);
                             tab.show_grid(ui, rect, &self.palette, &fonts);
                         }
                     });

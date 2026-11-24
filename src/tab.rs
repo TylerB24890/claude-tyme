@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
+use egui_commonmark::CommonMarkCache;
 
 use crate::activity::Activity;
 use crate::editor::open_file::OpenFiles;
@@ -18,9 +19,10 @@ use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
-use crate::input::routing::{Route, route_frame};
+use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::layout::TabId;
 use crate::project_files;
+use crate::render::file_pane;
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
@@ -62,6 +64,8 @@ pub struct Tab {
     home: PathBuf,
     repo: Option<RepoInfo>,
     files: OpenFiles,
+    markdown: CommonMarkCache,
+    pane_focused: bool,
 }
 
 impl Tab {
@@ -104,6 +108,8 @@ impl Tab {
             home: home.to_path_buf(),
             repo: repo_info(dir),
             files: OpenFiles::default(),
+            markdown: CommonMarkCache::default(),
+            pane_focused: false,
         })
     }
 
@@ -168,6 +174,10 @@ impl Tab {
     }
 
     pub fn route_input(&mut self, ctx: &egui::Context) {
+        if self.pane_focused() {
+            self.mode = ctx.input_mut(|i| route_toggles(&mut i.events, self.mode));
+            return;
+        }
         if self
             .recalled
             .as_deref()
@@ -274,6 +284,18 @@ impl Tab {
             .show(ui, rect, &mut self.session, palette, fonts, show_cursor);
     }
 
+    pub fn show_pane(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
+        if let Some(file) = self.files.shown_mut() {
+            file_pane::show(
+                ui,
+                file,
+                &mut self.markdown,
+                fonts.regular.clone(),
+                self.pane_focused,
+            );
+        }
+    }
+
     pub fn fit(&mut self, size: GridSize) {
         self.grid.fit(&mut self.session, size);
     }
@@ -300,6 +322,14 @@ impl Tab {
 
     pub fn files_mut(&mut self) -> &mut OpenFiles {
         &mut self.files
+    }
+
+    pub fn pane_focused(&self) -> bool {
+        self.pane_focused && !self.files.files.is_empty()
+    }
+
+    pub fn set_pane_focused(&mut self, focused: bool) {
+        self.pane_focused = focused;
     }
 
     pub fn row(&self) -> TabRow {
