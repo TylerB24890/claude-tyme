@@ -160,7 +160,7 @@ impl CompletionList {
     }
 }
 
-fn row(
+pub(crate) fn row(
     ui: &mut egui::Ui,
     path: &str,
     found: &Match,

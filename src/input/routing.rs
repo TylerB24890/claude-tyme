@@ -42,6 +42,7 @@ pub enum Route {
 pub enum Shortcut {
     NewTab,
     CloseTab,
+    OpenPicker,
     SwitchTo(usize),
 }
 
@@ -136,6 +137,7 @@ pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
     match key {
         Key::T => Some(Shortcut::NewTab),
         Key::W => Some(Shortcut::CloseTab),
+        Key::P => Some(Shortcut::OpenPicker),
         _ => digits
             .iter()
             .position(|digit| *digit == key)
@@ -307,6 +309,12 @@ mod tests {
         assert_eq!(shortcut(Key::T, CTRL), None);
         assert_eq!(shortcut(Key::T, CMD | SHIFT), None);
         assert_eq!(shortcut(Key::Num0, CMD), None);
+    }
+
+    #[test]
+    fn cmd_p_opens_the_picker() {
+        assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPicker));
+        assert_eq!(shortcut(Key::P, NONE), None);
     }
 
     #[test]

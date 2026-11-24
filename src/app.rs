@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use crate::input::picker::Picker;
 use crate::input::routing::{Shortcut, shortcut};
 use crate::layout::{Layout, Place, TabId};
 use crate::render::fonts::{self, TermFonts};
@@ -41,6 +42,7 @@ pub struct App {
     closing: Option<Closing>,
     selection: Selection,
     renaming: Option<Rename>,
+    picker: Picker,
 }
 
 impl App {
@@ -71,6 +73,7 @@ impl App {
             closing: None,
             selection: Selection::default(),
             renaming: None,
+            picker: Picker::default(),
         };
         app.restore(&cc.egui_ctx, &session);
         if app.tabs.is_empty() {
@@ -163,6 +166,11 @@ impl App {
                     }
                 }
                 Shortcut::CloseTab => self.request_close(ctx, self.active),
+                Shortcut::OpenPicker => {
+                    if let Some(tab) = self.tabs.get(&self.active) {
+                        self.picker.open(tab.list_files().1);
+                    }
+                }
             }
         }
     }
@@ -337,7 +345,7 @@ impl eframe::App for App {
         }
         if let Some(closing) = self.closing {
             self.confirm_close(&ctx, closing);
-        } else if self.renaming.is_none() {
+        } else if self.renaming.is_none() && !self.picker.is_open() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
@@ -351,6 +359,7 @@ impl eframe::App for App {
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
         let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
+        let mut chosen = None;
         let actions = egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)
@@ -424,6 +433,7 @@ impl eframe::App for App {
                     .frame(egui::Frame::NONE.inner_margin(GRID_MARGIN))
                     .show(ui, |ui| {
                         let rect = ui.available_rect_before_wrap();
+                        chosen = self.picker.show(ui, rect, fonts.regular.clone());
                         self.size = grid_size(rect, &fonts);
                         for tab in self.tabs.values_mut() {
                             tab.fit(self.size);
@@ -433,5 +443,11 @@ impl eframe::App for App {
                         }
                     });
             });
+        if let Some(path) = chosen
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            let full = tab.cwd().join(&path);
+            let _ = tab.files_mut().open(full, path);
+        }
     }
 }

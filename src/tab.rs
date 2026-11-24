@@ -431,18 +431,21 @@ impl Tab {
     }
 
     fn load_files(&mut self) {
+        let (root, entries) = self.list_files();
+        self.completion.load(root, entries);
+    }
+
+    pub fn list_files(&self) -> (PathBuf, Receiver<Vec<completion::Entry>>) {
         let root = self
             .repo
             .as_ref()
             .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone());
         let in_repo = self.repo.is_some();
         let (job_root, cwd) = (root.clone(), self.cwd.clone());
-        self.completion.load(
-            root,
-            in_background(move || {
-                completion::entries(&job_root, &cwd, &project_files::list(&job_root, in_repo))
-            }),
-        );
+        let entries = in_background(move || {
+            completion::entries(&job_root, &cwd, &project_files::list(&job_root, in_repo))
+        });
+        (root, entries)
     }
 
     /// A clicked row is accepted after the text edit ran this frame, so the text may already be shorter than the range.
