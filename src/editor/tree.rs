@@ -381,4 +381,42 @@ mod tests {
         }
         assert_eq!(names(&tree.children[Path::new("")]), ["f.txt"]);
     }
+
+    #[test]
+    fn reveal_expands_the_folders_above_a_file_and_finds_its_row() {
+        let mut tree = FileTree::new(fixture("tree-reveal"), true);
+        tree.apply(all(&["src/a/x.rs", "src/b.rs", "c.md"]));
+        tree.reveal(Path::new("src/a/x.rs"));
+        assert!(tree.is_expanded(Path::new("src")));
+        assert!(tree.is_expanded(Path::new("src/a")));
+        assert!(tree.loading.is_empty());
+        assert_eq!(tree.take_reveal_row(), Some(2));
+        assert_eq!(tree.take_reveal_row(), None);
+    }
+
+    #[test]
+    fn reveal_outside_a_repo_waits_for_folders_to_load() {
+        let root = fixture("tree-reveal-non-repo");
+        fs::create_dir_all(root.join("d")).unwrap();
+        fs::write(root.join("d/inner.txt"), "").unwrap();
+        let mut tree = FileTree::new(root, false);
+        tree.reload();
+        tree.reveal(Path::new("d/inner.txt"));
+        assert_eq!(tree.loading.len(), 2);
+        assert_eq!(tree.take_reveal_row(), None);
+        while tree.receive() {
+            std::thread::yield_now();
+        }
+        assert_eq!(tree.take_reveal_row(), Some(1));
+    }
+
+    #[test]
+    fn take_reveal_row_gives_up_when_nothing_is_loading() {
+        let mut tree = FileTree::new(fixture("tree-reveal-missing"), true);
+        tree.apply(all(&["a.md"]));
+        tree.reveal(Path::new("gone.md"));
+        assert_eq!(tree.take_reveal_row(), None);
+        tree.apply(all(&["a.md", "gone.md"]));
+        assert_eq!(tree.take_reveal_row(), None);
+    }
 }

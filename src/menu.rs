@@ -2,7 +2,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
 use crate::app::APP_NAME;
 use crate::input::routing::Shortcut;
@@ -10,9 +10,25 @@ use crate::input::routing::Shortcut;
 /// Native key equivalents reach the menu before egui sees the key, so menu shortcuts are handled here.
 pub struct AppMenu {
     _menu: Menu,
-    toggle_tree: MenuItem,
-    quit: MenuItem,
+    ids: MenuIds,
     events: Receiver<MenuEvent>,
+}
+
+struct MenuIds {
+    toggle_tree: MenuId,
+    quit: MenuId,
+}
+
+impl MenuIds {
+    fn shortcut(&self, id: &MenuId) -> Option<Shortcut> {
+        if *id == self.toggle_tree {
+            Some(Shortcut::ToggleTree)
+        } else if *id == self.quit {
+            Some(Shortcut::Quit)
+        } else {
+            None
+        }
+    }
 }
 
 impl AppMenu {
@@ -54,8 +70,10 @@ impl AppMenu {
         }));
         Ok(AppMenu {
             _menu: menu,
-            toggle_tree,
-            quit,
+            ids: MenuIds {
+                toggle_tree: toggle_tree.id().clone(),
+                quit: quit.id().clone(),
+            },
             events,
         })
     }
@@ -63,15 +81,26 @@ impl AppMenu {
     pub fn shortcuts(&self) -> Vec<Shortcut> {
         self.events
             .try_iter()
-            .filter_map(|event| {
-                if event.id == *self.toggle_tree.id() {
-                    Some(Shortcut::ToggleTree)
-                } else if event.id == *self.quit.id() {
-                    Some(Shortcut::Quit)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|event| self.ids.shortcut(&event.id))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_clicks_map_to_their_shortcuts() {
+        let ids = MenuIds {
+            toggle_tree: MenuId::new("tree"),
+            quit: MenuId::new("quit"),
+        };
+        assert_eq!(
+            ids.shortcut(&MenuId::new("tree")),
+            Some(Shortcut::ToggleTree)
+        );
+        assert_eq!(ids.shortcut(&MenuId::new("quit")), Some(Shortcut::Quit));
+        assert_eq!(ids.shortcut(&MenuId::new("about")), None);
     }
 }

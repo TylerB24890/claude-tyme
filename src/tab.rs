@@ -835,6 +835,14 @@ mod tests {
     use crate::test_support::fixture;
 
     #[test]
+    fn trust_prompt_is_spotted_by_its_choice_text() {
+        assert!(trust_prompt_shown(
+            "Quick safety check\n> 1. Yes, I trust this folder\n  2. No, exit"
+        ));
+        assert!(!trust_prompt_shown("Welcome to Claude Code\n> "));
+    }
+
+    #[test]
     fn escape_paths_backslashes_shell_characters() {
         let paths = [
             PathBuf::from("/Users/me/Screen Shot (1).png"),
