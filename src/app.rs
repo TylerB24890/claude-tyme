@@ -25,6 +25,12 @@ const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Closing {
+    Tab(TabId),
+    File(TabId, usize),
+}
+
 pub struct App {
     tabs: HashMap<TabId, Tab>,
     layout: Layout,
@@ -32,7 +38,7 @@ pub struct App {
     home: PathBuf,
     palette: Palette,
     size: GridSize,
-    closing: Option<TabId>,
+    closing: Option<Closing>,
     selection: Selection,
     renaming: Option<Rename>,
 }
@@ -185,6 +191,13 @@ impl App {
             }
             SidebarAction::Ungroup(id) => self.layout.ungroup(id),
             SidebarAction::Close(id) => self.request_close(ctx, id),
+            SidebarAction::ShowFile(id, index) => {
+                self.activate(id);
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.files_mut().shown = index;
+                }
+            }
+            SidebarAction::CloseFile(id, index) => self.request_close_file(id, index),
             SidebarAction::RemoveGroup(group) => self.layout.remove_group(group),
             SidebarAction::RenameGroup(group, name) => self.layout.rename_group(group, &name),
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
@@ -215,16 +228,41 @@ impl App {
     }
 
     fn request_close(&mut self, ctx: &egui::Context, id: TabId) {
-        if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) {
+        let Some(tab) = self.tabs.get(&id) else {
+            return;
+        };
+        if tab.mode().idle() && !tab.files().has_unsaved() {
             self.close_tab(ctx, id);
         } else {
-            self.closing = Some(id);
+            self.closing = Some(Closing::Tab(id));
         }
     }
 
-    fn confirm_close(&mut self, ctx: &egui::Context, id: TabId) {
+    fn request_close_file(&mut self, id: TabId, index: usize) {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        if tab.files().files[index].dirty() {
+            self.closing = Some(Closing::File(id, index));
+        } else {
+            tab.files_mut().close(index);
+        }
+    }
+
+    fn closing_message(&self, closing: Closing) -> &'static str {
+        match closing {
+            Closing::File(..) => "Close this file? Unsaved changes will be lost.",
+            Closing::Tab(id) if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) => {
+                "Close this tab? Unsaved file changes will be lost."
+            }
+            Closing::Tab(_) => "Close this tab? Its running process will be stopped.",
+        }
+    }
+
+    fn confirm_close(&mut self, ctx: &egui::Context, closing: Closing) {
+        let message = self.closing_message(closing);
         let response = egui::Modal::new(egui::Id::unique("close-confirm")).show(ctx, |ui| {
-            ui.label("Close this tab? Its running process will be stopped.");
+            ui.label(message);
             ui.add_space(8.0);
             ui.horizontal(|ui| (ui.button("Close").clicked(), ui.button("Cancel").clicked()))
                 .inner
@@ -232,7 +270,15 @@ impl App {
         let (close, cancel) = response.inner;
         let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if close || enter {
-            self.close_tab(ctx, id);
+            self.closing = None;
+            match closing {
+                Closing::Tab(id) => self.close_tab(ctx, id),
+                Closing::File(id, index) => {
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        tab.files_mut().close(index);
+                    }
+                }
+            }
         } else if cancel || response.should_close() {
             self.closing = None;
         }
@@ -247,7 +293,7 @@ impl App {
     }
 
     fn close_tab(&mut self, ctx: &egui::Context, id: TabId) {
-        if self.closing == Some(id) {
+        if matches!(self.closing, Some(Closing::Tab(t) | Closing::File(t, _)) if t == id) {
             self.closing = None;
         }
         let next = self.layout.next_after_close(id);
@@ -289,8 +335,8 @@ impl eframe::App for App {
         {
             tab.mark_seen();
         }
-        if let Some(id) = self.closing {
-            self.confirm_close(&ctx, id);
+        if let Some(closing) = self.closing {
+            self.confirm_close(&ctx, closing);
         } else if self.renaming.is_none() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {

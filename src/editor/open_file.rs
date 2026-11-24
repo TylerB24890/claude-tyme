@@ -119,6 +119,42 @@ impl OpenFile {
     }
 }
 
+#[derive(Default)]
+pub struct OpenFiles {
+    pub files: Vec<OpenFile>,
+    pub shown: usize,
+}
+
+impl OpenFiles {
+    pub fn open(&mut self, path: PathBuf, label: String) -> io::Result<()> {
+        if let Some(index) = self.files.iter().position(|file| file.path == path) {
+            self.shown = index;
+            return Ok(());
+        }
+        self.files.push(OpenFile::open(path, label)?);
+        self.shown = self.files.len() - 1;
+        Ok(())
+    }
+
+    pub fn close(&mut self, index: usize) {
+        self.files.remove(index);
+        if self.shown > index {
+            self.shown -= 1;
+        } else if self.shown == index {
+            self.shown = index.saturating_sub(1);
+        }
+        self.shown = self.shown.min(self.files.len().saturating_sub(1));
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut OpenFile> {
+        self.files.get_mut(self.shown)
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.files.iter().any(OpenFile::dirty)
+    }
+}
+
 fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
@@ -137,6 +173,50 @@ mod tests {
             .unwrap()
             .set_modified(modified + Duration::from_secs(2))
             .unwrap();
+    }
+
+    fn open_files(name: &str, names: &[&str]) -> OpenFiles {
+        let dir = fixture(name);
+        let mut files = OpenFiles::default();
+        for file in names {
+            let path = dir.join(file);
+            fs::write(&path, file).unwrap();
+            files.open(path, (*file).into()).unwrap();
+        }
+        files
+    }
+
+    #[test]
+    fn opening_twice_shows_the_existing_file() {
+        let mut files = open_files("open-files-twice", &["a.md", "b.md"]);
+        let path = files.files[0].path.clone();
+        files.open(path, "a.md".into()).unwrap();
+        assert_eq!(files.files.len(), 2);
+        assert_eq!(files.shown, 0);
+    }
+
+    #[test]
+    fn closing_keeps_showing_the_same_file_when_possible() {
+        let mut files = open_files("open-files-close", &["a.md", "b.md", "c.md"]);
+        assert_eq!(files.shown, 2);
+        files.close(0);
+        assert_eq!(files.shown, 1);
+        assert_eq!(files.files[1].label, "c.md");
+        files.close(1);
+        assert_eq!(files.shown, 0);
+        assert_eq!(files.files[0].label, "b.md");
+        files.close(0);
+        assert!(files.files.is_empty());
+        assert_eq!(files.shown, 0);
+        assert!(files.shown_mut().is_none());
+    }
+
+    #[test]
+    fn has_unsaved_when_any_file_is_dirty() {
+        let mut files = open_files("open-files-unsaved", &["a.md", "b.md"]);
+        assert!(!files.has_unsaved());
+        files.files[1].text.push('!');
+        assert!(files.has_unsaved());
     }
 
     #[test]

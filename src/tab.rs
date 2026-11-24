@@ -10,6 +10,7 @@ use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
 use crate::activity::Activity;
+use crate::editor::open_file::OpenFiles;
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
 use crate::input::completion_list::CompletionList;
@@ -23,7 +24,7 @@ use crate::project_files;
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
-use crate::render::sidebar::TabRow;
+use crate::render::sidebar::{FileRow, TabRow};
 use crate::render::theme::STATUS_COLOR;
 use crate::session::support_dir;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
@@ -60,6 +61,7 @@ pub struct Tab {
     cwd: PathBuf,
     home: PathBuf,
     repo: Option<RepoInfo>,
+    files: OpenFiles,
 }
 
 impl Tab {
@@ -101,6 +103,7 @@ impl Tab {
             cwd: dir.to_path_buf(),
             home: home.to_path_buf(),
             repo: repo_info(dir),
+            files: OpenFiles::default(),
         })
     }
 
@@ -291,6 +294,14 @@ impl Tab {
         &self.cwd
     }
 
+    pub fn files(&self) -> &OpenFiles {
+        &self.files
+    }
+
+    pub fn files_mut(&mut self) -> &mut OpenFiles {
+        &mut self.files
+    }
+
     pub fn row(&self) -> TabRow {
         let root = self.repo.as_ref().map(|repo| repo.root.as_path());
         TabRow {
@@ -299,6 +310,16 @@ impl Tab {
             branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
             project: project_name(&self.cwd, root, &self.home),
             status: self.status(),
+            files: self
+                .files
+                .files
+                .iter()
+                .map(|file| FileRow {
+                    label: file.label.clone(),
+                    dirty: file.dirty(),
+                })
+                .collect(),
+            shown_file: (!self.files.files.is_empty()).then_some(self.files.shown),
         }
     }
 

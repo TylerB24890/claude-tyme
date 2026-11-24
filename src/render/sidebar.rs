@@ -29,6 +29,13 @@ pub struct TabRow {
     pub branch: Option<String>,
     pub project: String,
     pub status: Activity,
+    pub files: Vec<FileRow>,
+    pub shown_file: Option<usize>,
+}
+
+pub struct FileRow {
+    pub label: String,
+    pub dirty: bool,
 }
 
 pub struct Rename {
@@ -47,6 +54,8 @@ pub enum SidebarAction {
     CreateGroup(TabId),
     Ungroup(TabId),
     Close(TabId),
+    ShowFile(TabId, usize),
+    CloseFile(TabId, usize),
     RemoveGroup(GroupId),
     RenameGroup(GroupId, String),
     ToggleCollapsed(GroupId),
@@ -154,6 +163,56 @@ fn tab_entry(
             actions.push(SidebarAction::Close(id));
         }
     });
+    for (index, file) in row.files.iter().enumerate() {
+        let shown = id == active && row.shown_file == Some(index);
+        let (response, close) = file_row(ui, file, shown);
+        if close {
+            actions.push(SidebarAction::CloseFile(id, index));
+        } else if response.clicked() {
+            actions.push(SidebarAction::ShowFile(id, index));
+        }
+    }
+}
+
+/// Returns the row's response and whether its close button was clicked.
+fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, bool) {
+    let fill = if shown {
+        SELECTED
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let response = egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(6)
+        .inner_margin(Margin {
+            left: 10 + GROUP_INDENT as i8,
+            right: 10,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("¶").monospace().color(ACCENT));
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
+                    let dot = if file.dirty { " ●" } else { "" };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}{dot}", file.label))
+                                .size(13.0)
+                                .color(TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        })
+        .response
+        .interact(Sense::click());
+    let close = (shown || response.contains_pointer())
+        && close_button(ui, response.rect, response.id.with("close"));
+    (response, close)
 }
 
 fn group_entry(
