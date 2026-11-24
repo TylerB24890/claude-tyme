@@ -291,7 +291,7 @@ impl App {
             .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
     }
 
-    fn open_path(&mut self, path: PathBuf) -> Option<PathBuf> {
+    fn open_path(&mut self, path: PathBuf, preview: bool) -> Option<PathBuf> {
         let tab = self.tabs.get_mut(&self.active)?;
         let resolved = std::fs::canonicalize(&path).and_then(|full| {
             let cwd = std::fs::canonicalize(tab.cwd())?;
@@ -301,7 +301,7 @@ impl App {
         let opened = match resolved {
             Ok((full, label)) => tab
                 .files_mut()
-                .open(full.clone(), label.clone())
+                .open(full.clone(), label.clone(), preview)
                 .map(|()| full)
                 .map_err(|err| open_error_text(&label, &err)),
             Err(err) => Err(open_error_text(&path.to_string_lossy(), &err)),
@@ -562,15 +562,15 @@ impl eframe::App for App {
                         tree.load_dir(dir);
                     }
                 }
-                TreeAction::Open(path) => {
+                TreeAction::Open(path, preview) => {
                     self.picker.close();
-                    tree_open = Some(tree.root.join(path));
+                    tree_open = Some((tree.root.join(path), preview));
                 }
                 TreeAction::None => {}
             }
         }
-        if let Some(path) = tree_open {
-            self.open_path(path);
+        if let Some((path, preview)) = tree_open {
+            self.open_path(path, preview);
         }
 
         if self.open_error.is_some() {
@@ -684,7 +684,7 @@ impl eframe::App for App {
                     });
             });
         if let Some(path) = chosen
-            && let Some(full) = self.open_path(self.active_dir().join(path))
+            && let Some(full) = self.open_path(self.active_dir().join(path), true)
         {
             self.show_tree = true;
             self.reveal = Some(full);

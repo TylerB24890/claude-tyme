@@ -356,6 +356,9 @@ impl Tab {
             fonts.regular.clone(),
             self.pane_focused,
         );
+        if file.dirty() {
+            file.preview = false;
+        }
         match action {
             PaneAction::Overwrite => {
                 if let Err(err) = file.overwrite() {
@@ -514,6 +517,7 @@ impl Tab {
                 .map(|file| FileRow {
                     label: file.label.clone(),
                     dirty: file.dirty(),
+                    preview: file.preview,
                 })
                 .collect(),
             shown_file: (!self.files.files.is_empty()).then_some(self.files.shown),

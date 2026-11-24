@@ -37,6 +37,8 @@ pub struct OpenFile {
     pub mode: ViewMode,
     pub notice: Notice,
     pub pending: Option<Backups>,
+    /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
+    pub preview: bool,
     base: String,
     modified: Option<SystemTime>,
 }
@@ -71,6 +73,7 @@ impl OpenFile {
             mode,
             notice: Notice::None,
             pending: None,
+            preview: false,
             modified,
         })
     }
@@ -153,13 +156,29 @@ pub struct OpenFiles {
 }
 
 impl OpenFiles {
-    pub fn open(&mut self, path: PathBuf, label: String) -> io::Result<()> {
+    pub fn open(&mut self, path: PathBuf, label: String, preview: bool) -> io::Result<()> {
         if let Some(index) = self.files.iter().position(|file| file.path == path) {
             self.shown = index;
+            self.files[index].preview &= preview;
             return Ok(());
         }
-        self.files.push(OpenFile::open(path, label)?);
-        self.shown = self.files.len() - 1;
+        let mut file = OpenFile::open(path, label)?;
+        file.preview = preview;
+        let replaced = self
+            .files
+            .iter()
+            .position(|open| open.preview && !open.dirty())
+            .filter(|_| preview);
+        match replaced {
+            Some(index) => {
+                self.files[index] = file;
+                self.shown = index;
+            }
+            None => {
+                self.files.push(file);
+                self.shown = self.files.len() - 1;
+            }
+        }
         Ok(())
     }
 
@@ -224,7 +243,7 @@ mod tests {
         for file in names {
             let path = dir.join(file);
             fs::write(&path, file).unwrap();
-            files.open(path, (*file).into()).unwrap();
+            files.open(path, (*file).into(), false).unwrap();
         }
         files
     }
@@ -233,9 +252,40 @@ mod tests {
     fn opening_twice_shows_the_existing_file() {
         let mut files = open_files("open-files-twice", &["a.md", "b.md"]);
         let path = files.files[0].path.clone();
-        files.open(path, "a.md".into()).unwrap();
+        files.open(path, "a.md".into(), false).unwrap();
         assert_eq!(files.files.len(), 2);
         assert_eq!(files.shown, 0);
+    }
+
+    #[test]
+    fn a_preview_open_replaces_the_unedited_preview_file() {
+        let dir = fixture("open-files-preview");
+        let mut files = open_files("open-files-preview-kept", &["kept.md"]);
+        for name in ["a.md", "b.md"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        files.open(dir.join("a.md"), "a.md".into(), true).unwrap();
+        files.open(dir.join("b.md"), "b.md".into(), true).unwrap();
+        let labels: Vec<&str> = files.files.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["kept.md", "b.md"]);
+        assert_eq!(files.shown, 1);
+    }
+
+    #[test]
+    fn an_edited_or_kept_preview_file_stays_open() {
+        let dir = fixture("open-files-preview-stays");
+        for name in ["a.md", "b.md", "c.md"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let mut files = OpenFiles::default();
+        files.open(dir.join("a.md"), "a.md".into(), true).unwrap();
+        files.files[0].text.push('!');
+        files.open(dir.join("b.md"), "b.md".into(), true).unwrap();
+        files.open(dir.join("b.md"), "b.md".into(), false).unwrap();
+        files.open(dir.join("c.md"), "c.md".into(), true).unwrap();
+        let labels: Vec<&str> = files.files.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["a.md", "b.md", "c.md"]);
+        assert!(!files.files[1].preview);
     }
 
     #[test]

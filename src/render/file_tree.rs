@@ -17,7 +17,7 @@ const FOLD: f32 = 3.0;
 pub enum TreeAction {
     None,
     Toggle(PathBuf),
-    Open(PathBuf),
+    Open(PathBuf, bool),
 }
 
 pub fn show(
@@ -82,11 +82,13 @@ pub fn show(
                 .response
                 .interact(Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.clicked() {
+            if response.double_clicked() && !node.is_dir {
+                action = TreeAction::Open(node.path.clone(), false);
+            } else if response.clicked() {
                 action = if node.is_dir {
                     TreeAction::Toggle(node.path.clone())
                 } else {
-                    TreeAction::Open(node.path.clone())
+                    TreeAction::Open(node.path.clone(), true)
                 };
             }
         }

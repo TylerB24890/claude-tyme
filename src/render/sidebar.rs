@@ -45,6 +45,7 @@ pub struct Panels {
 pub struct FileRow {
     pub label: String,
     pub dirty: bool,
+    pub preview: bool,
 }
 
 pub struct Rename {
@@ -256,14 +257,13 @@ fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, 
                 ui.scope(|ui| {
                     ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                     let dot = if file.dirty { " ●" } else { "" };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{}{dot}", file.label))
-                                .size(13.0)
-                                .color(TEXT),
-                        )
-                        .truncate(),
-                    );
+                    let mut label = RichText::new(format!("{}{dot}", file.label))
+                        .size(13.0)
+                        .color(TEXT);
+                    if file.preview {
+                        label = label.italics();
+                    }
+                    ui.add(egui::Label::new(label).truncate());
                 });
             });
         })
