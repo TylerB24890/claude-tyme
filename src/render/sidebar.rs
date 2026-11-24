@@ -36,6 +36,12 @@ pub struct TabRow {
     pub shown_file: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Panels {
+    pub tree: bool,
+    pub picker: bool,
+}
+
 pub struct FileRow {
     pub label: String,
     pub dirty: bool,
@@ -87,10 +93,10 @@ pub fn show(
     active: TabId,
     selection: &Selection,
     renaming: &mut Option<Rename>,
-    tree_open: bool,
+    open: Panels,
 ) -> Vec<SidebarAction> {
     let mut actions = Vec::new();
-    header(ui, tree_open, &mut actions);
+    header(ui, open, &mut actions);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -493,7 +499,7 @@ fn group_frame<R>(
         })
 }
 
-fn header(ui: &mut egui::Ui, tree_open: bool, actions: &mut Vec<SidebarAction>) {
+fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
     let drag = ui.interact(
         egui::Rect::from_min_size(
             ui.max_rect().min,
@@ -513,10 +519,10 @@ fn header(ui: &mut egui::Ui, tree_open: bool, actions: &mut Vec<SidebarAction>) 
             if header_button(ui, "New tab (Cmd+T)", false, paint_plus) {
                 actions.push(SidebarAction::Shortcut(Shortcut::NewTab));
             }
-            if header_button(ui, "Toggle file explorer (Cmd+E)", tree_open, paint_folder) {
+            if header_button(ui, "Toggle file explorer (Cmd+E)", open.tree, paint_folder) {
                 actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));
             }
-            if header_button(ui, "Search files (Cmd+P)", false, paint_search) {
+            if header_button(ui, "Search files (Cmd+P)", open.picker, paint_search) {
                 actions.push(SidebarAction::Shortcut(Shortcut::OpenPicker));
             }
         });

@@ -15,7 +15,7 @@ use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
-use crate::render::sidebar::{self, Rename, SidebarAction};
+use crate::render::sidebar::{self, Panels, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::selection::Selection;
 use crate::session::{Entry, Session};
@@ -491,7 +491,10 @@ impl eframe::App for App {
                     self.active,
                     &self.selection,
                     &mut self.renaming,
-                    self.show_tree,
+                    Panels {
+                        tree: self.show_tree,
+                        picker: self.picker.is_open(),
+                    },
                 )
             })
             .inner;
