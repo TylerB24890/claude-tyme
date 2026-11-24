@@ -20,7 +20,13 @@ pub enum TreeAction {
     Open(PathBuf),
 }
 
-pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: FontId) -> TreeAction {
+pub fn show(
+    ui: &mut egui::Ui,
+    tree: &FileTree,
+    shown: Option<&Path>,
+    unsaved: &[&Path],
+    font: FontId,
+) -> TreeAction {
     let mut action = TreeAction::None;
     let rows = tree.rows();
     let text_height = ui.fonts_mut(|f| f.row_height(&font));
@@ -30,7 +36,13 @@ pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: Font
         .auto_shrink([false, false])
         .show_rows(ui, row_height, rows.len(), |ui, range| {
             for &(depth, node) in &rows[range] {
-                let selected = shown == Some(tree.root.join(&node.path).as_path());
+                let path = tree.root.join(&node.path);
+                let selected = shown == Some(path.as_path());
+                let dot = if unsaved.contains(&path.as_path()) {
+                    " ●"
+                } else {
+                    ""
+                };
                 let fill = if selected {
                     SELECTED
                 } else {
@@ -55,7 +67,9 @@ pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: Font
                             paint_icon(ui.painter(), icon, node, &font);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&node.name).font(font.clone()).color(TEXT),
+                                    RichText::new(format!("{}{dot}", node.name))
+                                        .font(font.clone())
+                                        .color(TEXT),
                                 )
                                 .truncate(),
                             );

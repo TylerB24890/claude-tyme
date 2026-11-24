@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -502,6 +502,12 @@ impl eframe::App for App {
             let in_repo = tab.in_repo();
             let files = tab.files();
             let shown = files.files.get(files.shown).map(|file| file.path.as_path());
+            let unsaved: Vec<&Path> = files
+                .files
+                .iter()
+                .filter(|file| file.dirty())
+                .map(|file| file.path.as_path())
+                .collect();
             if self
                 .trees
                 .get(&root)
@@ -523,7 +529,7 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
                 .show(ui, |ui| {
-                    file_tree::show(ui, tree, shown, fonts.regular.clone())
+                    file_tree::show(ui, tree, shown, &unsaved, fonts.regular.clone())
                 });
             ui.painter().vline(
                 panel.response.rect.left(),
