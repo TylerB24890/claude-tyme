@@ -60,6 +60,9 @@ impl OpenFile {
     }
 
     pub fn check_disk(&mut self) {
+        if self.notice == Notice::Merging {
+            return;
+        }
         if !self.path.exists() {
             if matches!(self.notice, Notice::None | Notice::ChangedOnDisk) {
                 self.notice = Notice::Deleted;
@@ -315,6 +318,20 @@ mod tests {
         fs::remove_file(&path).unwrap();
         file.check_disk();
         assert_eq!(file.notice, Notice::Merging);
+    }
+
+    #[test]
+    fn clean_merging_file_keeps_its_notice_when_disk_changes() {
+        let dir = fixture("open-file-merging-clean");
+        let path = dir.join("a.md");
+        fs::write(&path, "old").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.notice = Notice::Merging;
+        fs::write(&path, "claude").unwrap();
+        bump_mtime(&path);
+        file.check_disk();
+        assert_eq!(file.notice, Notice::Merging);
+        assert_eq!(file.text, "old");
     }
 
     #[test]

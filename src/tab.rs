@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -366,7 +366,8 @@ impl Tab {
         for claude_merge in std::mem::take(&mut self.claude_merges) {
             match claude_merge.exited_ok.try_recv() {
                 Ok(exited_ok) => self.finish_merge(ctx, &claude_merge, exited_ok),
-                Err(_) => self.claude_merges.push(claude_merge),
+                Err(TryRecvError::Disconnected) => self.finish_merge(ctx, &claude_merge, false),
+                Err(TryRecvError::Empty) => self.claude_merges.push(claude_merge),
             }
         }
     }
