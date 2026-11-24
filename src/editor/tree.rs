@@ -307,6 +307,20 @@ mod tests {
     }
 
     #[test]
+    fn new_canonicalizes_a_symlinked_root() {
+        let real = fixture("tree-canonical-root");
+        fs::write(real.join("a.md"), "").unwrap();
+        let link = fixture("tree-canonical-link").join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let tree = FileTree::new(link.clone(), false);
+        assert_eq!(tree.root, fs::canonicalize(&real).unwrap());
+        assert_eq!(
+            tree.root.join("a.md"),
+            fs::canonicalize(link.join("a.md")).unwrap()
+        );
+    }
+
+    #[test]
     fn repo_reload_drops_older_pending_jobs() {
         let mut tree = FileTree::new(fixture("tree-stale"), true);
         let (_sender, stale) = std::sync::mpsc::channel();

@@ -157,6 +157,7 @@ impl Tab {
 
         let was_claude = self.mode.is_claude();
         let was_status = self.status();
+        let mut files_changed = false;
         for signal in self.session.signals() {
             self.activity = self.activity.next(&signal);
             match &signal {
@@ -168,13 +169,14 @@ impl Tab {
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
                 self.repo = repo_info(&self.cwd);
             }
-            if matches!(
+            files_changed |= matches!(
                 signal,
                 Signal::Prompt | Signal::Cwd(_) | Signal::Claude(ClaudeSignal::Stop)
-            ) {
-                tab_events.push(TabEvent::FilesChanged);
-            }
+            );
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
+        }
+        if files_changed {
+            tab_events.push(TabEvent::FilesChanged);
         }
         let status = self.status();
         if status != was_status && status.needs_attention() {
