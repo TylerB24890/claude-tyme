@@ -37,6 +37,7 @@ const OPEN_ERROR_SHOWN: Duration = Duration::from_secs(5);
 pub enum Closing {
     Tab(TabId),
     File(TabId, usize),
+    Quit,
 }
 
 pub struct App {
@@ -47,6 +48,7 @@ pub struct App {
     palette: Palette,
     size: GridSize,
     closing: Option<Closing>,
+    quitting: bool,
     selection: Selection,
     renaming: Option<Rename>,
     picker: Picker,
@@ -82,6 +84,7 @@ impl App {
             palette: Palette::default(),
             size,
             closing: None,
+            quitting: false,
             selection: Selection::default(),
             renaming: None,
             picker: Picker::default(),
@@ -338,6 +341,7 @@ impl App {
     fn closing_message(&self, closing: Closing) -> &'static str {
         match closing {
             Closing::File(..) => "Close this file? Unsaved changes will be lost.",
+            Closing::Quit => "Quit? Unsaved file changes will be lost.",
             Closing::Tab(id) if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) => {
                 "Close this tab? Unsaved file changes will be lost."
             }
@@ -367,6 +371,10 @@ impl App {
             self.closing = None;
             match closing {
                 Closing::Tab(id) => self.close_tab(ctx, id),
+                Closing::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 Closing::File(id, index) => {
                     if let Some(tab) = self.tabs.get_mut(&id) {
                         tab.files_mut().close(index);
@@ -423,6 +431,13 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.tabs.values().any(|tab| tab.files().has_unsaved())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = Some(Closing::Quit);
+        }
         self.update_tabs(&ctx);
         if ctx.input(|i| i.focused)
             && let Some(tab) = self.tabs.get_mut(&self.active)
