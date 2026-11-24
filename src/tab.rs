@@ -63,8 +63,8 @@ pub struct Tab {
     input: InputBox,
     completion: CompletionList,
     parked: String,
-    /// Set by the Claude button, so the shell draft moves into Claude's box instead of being parked.
-    carry_draft: bool,
+    /// Set by the Claude button until Claude starts, so the box stays usable through startup and keeps its draft.
+    launching: bool,
     mode: Mode,
     activity: Activity,
     shell_history: History,
@@ -111,7 +111,7 @@ impl Tab {
             input: InputBox::new(egui::Id::unique(("tyme-input", id.0))),
             completion: CompletionList::default(),
             parked: String::new(),
-            carry_draft: false,
+            launching: false,
             mode: Mode::Starting,
             activity: Activity::Idle,
             shell_history: History::new(Vec::new()),
@@ -161,6 +161,7 @@ impl Tab {
         }
 
         let was_claude = self.mode.is_claude();
+        let was_launching = self.launching;
         let was_status = self.status();
         let mut files_changed = false;
         for signal in self.session.signals() {
@@ -168,10 +169,11 @@ impl Tab {
             match &signal {
                 Signal::Prompt => {
                     self.names = load_names(&self.paths.session_dir.join("names"));
-                    self.carry_draft = false;
+                    self.launching = false;
                 }
                 Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
+                Signal::Claude(ClaudeSignal::SessionStart) => self.launching = false,
                 _ => {}
             }
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
@@ -193,17 +195,24 @@ impl Tab {
         let is_claude = self.mode.is_claude();
         if was_claude != is_claude {
             self.input.swap(ctx, &mut self.parked);
-            if is_claude && self.carry_draft {
+            if is_claude && was_launching {
                 let draft = std::mem::take(&mut self.parked);
                 self.input.set_text(ctx, draft);
             }
-            self.carry_draft = false;
             self.shell_history.reset();
             self.claude_history.reset();
             self.recalled = None;
         }
         if !was_claude && is_claude {
             self.load_claude_history();
+        }
+        if self.launching && is_claude {
+            if trust_prompt_shown(&self.session.screen_text()) {
+                self.launching = false;
+                self.mode = Mode::Claude(ClaudeBox::Hidden(HideReason::Claude));
+            } else if self.mode.waiting_on_user() {
+                self.mode = Mode::Claude(ClaudeBox::Visible);
+            }
         }
         if let Ok(entries) = self.shell_history_load.try_recv() {
             self.shell_history = History::new(entries);
@@ -302,7 +311,7 @@ impl Tab {
                     .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
             });
             if run_claude && !self.submit_pending && self.run_shell(CLAUDE_COMMAND) {
-                self.carry_draft = true;
+                self.launching = true;
             }
             return;
         }
@@ -545,6 +554,9 @@ impl Tab {
     /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
     fn submit(&mut self, ctx: &egui::Context) {
         if self.mode.is_claude() {
+            if self.launching {
+                return;
+            }
             let text = self.input.take();
             self.write_input(claude_submit(&text));
             self.history_mut().push(text);
@@ -795,6 +807,11 @@ fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> boo
         None => cwd.join(word),
     };
     word.contains('/') && path.exists()
+}
+
+/// Claude's folder-trust screen fires no hook, so it is spotted by its text.
+fn trust_prompt_shown(screen: &str) -> bool {
+    screen.contains("I trust this folder")
 }
 
 fn claude_button(ui: &mut egui::Ui, font: egui::FontId) -> egui::Response {

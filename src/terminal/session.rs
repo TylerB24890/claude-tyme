@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Pty};
@@ -140,6 +141,12 @@ impl Session {
 
     pub fn emulator(&self) -> impl DerefMut<Target = Emulator> + '_ {
         self.emulator.lock()
+    }
+
+    pub fn screen_text(&self) -> String {
+        let term = &self.emulator.lock().term;
+        let end = Point::new(Line(term.screen_lines() as i32 - 1), term.last_column());
+        term.bounds_to_string(Point::new(Line(0), Column(0)), end)
     }
 
     pub fn events(&self) -> Vec<Event> {
