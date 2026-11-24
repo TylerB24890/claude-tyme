@@ -90,20 +90,8 @@ pub fn show(
 }
 
 fn paint_icon(painter: &egui::Painter, rect: Rect, node: &Node, font: &FontId) {
-    let stroke = |color| Stroke::new(ICON_STROKE, color);
     if node.is_dir {
-        let body = Rect::from_center_size(rect.center(), vec2(ICON, ICON * 0.75));
-        let tab_top = body.top() - FOLD / 2.0;
-        painter.rect_stroke(body, 1.5, stroke(FOLDER), egui::StrokeKind::Inside);
-        painter.add(Shape::line(
-            vec![
-                pos2(body.left() + 0.5, body.top()),
-                pos2(body.left() + 0.5, tab_top),
-                pos2(body.left() + ICON * 0.4, tab_top),
-                pos2(body.left() + ICON * 0.5, body.top()),
-            ],
-            stroke(FOLDER),
-        ));
+        paint_folder(painter, rect.center(), FOLDER);
     } else if is_markdown(&node.path) {
         painter.text(
             rect.center(),
@@ -137,6 +125,22 @@ pub fn paint_page(painter: &egui::Painter, center: Pos2, color: Color32) {
             pos2(fold_x, page.top()),
             pos2(fold_x, fold_y),
             pos2(page.right(), fold_y),
+        ],
+        stroke,
+    ));
+}
+
+pub fn paint_folder(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(ICON_STROKE, color);
+    let body = Rect::from_center_size(center, vec2(ICON, ICON * 0.75));
+    let tab_top = body.top() - FOLD / 2.0;
+    painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
+    painter.add(Shape::line(
+        vec![
+            pos2(body.left() + 0.5, body.top()),
+            pos2(body.left() + 0.5, tab_top),
+            pos2(body.left() + ICON * 0.4, tab_top),
+            pos2(body.left() + ICON * 0.5, body.top()),
         ],
         stroke,
     ));

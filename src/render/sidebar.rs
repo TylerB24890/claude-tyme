@@ -6,12 +6,14 @@ use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
 use crate::activity::Activity;
+use crate::input::routing::Shortcut;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
-use crate::render::file_tree::{ICON, paint_page};
+use crate::render::file_tree::{ICON, paint_folder, paint_page};
 use crate::render::theme::{ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT};
 use crate::selection::Selection;
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
+const HEADER_BUTTON: f32 = 22.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
@@ -62,6 +64,7 @@ pub enum SidebarAction {
     ToggleCollapsed(GroupId),
     MoveTab(TabId, Place),
     MoveGroup(GroupId, Place),
+    Shortcut(Shortcut),
 }
 
 #[derive(Clone, Copy)]
@@ -85,8 +88,8 @@ pub fn show(
     selection: &Selection,
     renaming: &mut Option<Rename>,
 ) -> Vec<SidebarAction> {
-    header(ui);
     let mut actions = Vec::new();
+    header(ui, &mut actions);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -173,6 +176,33 @@ fn tab_entry(
             actions.push(SidebarAction::ShowFile(id, index));
         }
     }
+}
+
+fn header_button(
+    ui: &mut egui::Ui,
+    tooltip: &str,
+    paint: fn(&egui::Painter, egui::Pos2, egui::Color32),
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(HEADER_BUTTON, HEADER_BUTTON), Sense::click());
+    let color = if response.hovered() {
+        ui.painter().rect_filled(rect, 4.0, SELECTED);
+        TEXT
+    } else {
+        STATUS_COLOR
+    };
+    paint(ui.painter(), rect.center(), color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
+fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let half = ICON / 2.0;
+    painter.hline(center.x - half..=center.x + half, center.y, stroke);
+    painter.vline(center.x, center.y - half..=center.y + half, stroke);
 }
 
 /// Returns the row's response and whether its close button was clicked.
@@ -440,7 +470,7 @@ fn group_frame<R>(
         })
 }
 
-pub fn header(ui: &mut egui::Ui) {
+fn header(ui: &mut egui::Ui, actions: &mut Vec<SidebarAction>) {
     let drag = ui.interact(
         egui::Rect::from_min_size(
             ui.max_rect().min,
@@ -456,6 +486,14 @@ pub fn header(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
         ui.label(RichText::new("Tyme").size(16.0).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if header_button(ui, "New tab (Cmd+T)", paint_plus) {
+                actions.push(SidebarAction::Shortcut(Shortcut::NewTab));
+            }
+            if header_button(ui, "Toggle file explorer (Cmd+E)", paint_folder) {
+                actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));
+            }
+        });
     });
     ui.add_space(18.0);
     ui.label(RichText::new("PROJECTS").size(11.0).color(STATUS_COLOR));

@@ -270,6 +270,7 @@ impl App {
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
             SidebarAction::MoveTab(id, place) => self.layout.move_tab(id, place),
             SidebarAction::MoveGroup(group, place) => self.layout.move_group(group, place),
+            SidebarAction::Shortcut(found) => self.apply_shortcut(ctx, found),
         }
     }
 
