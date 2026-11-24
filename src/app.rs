@@ -28,7 +28,6 @@ const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 220.0;
-const TREE_WIDTH: f32 = 320.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
@@ -520,7 +519,7 @@ impl eframe::App for App {
             }
             let panel = egui::Panel::left("file-tree")
                 .resizable(true)
-                .default_size(TREE_WIDTH)
+                .default_size(SIDEBAR_WIDTH)
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
                 .show(ui, |ui| {
