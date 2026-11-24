@@ -1,7 +1,9 @@
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use super::merge::{self, Backups, Merge};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ViewMode {
@@ -17,6 +19,13 @@ pub enum Notice {
     Conflict,
     Merging,
     MergeFailed(String),
+}
+
+#[derive(PartialEq, Debug)]
+pub enum SaveOutcome {
+    Saved,
+    Merged,
+    Conflict(Backups),
 }
 
 pub struct OpenFile {
@@ -56,7 +65,9 @@ impl OpenFile {
         if modified_time(&self.path) == self.modified {
             return;
         }
-        if self.dirty() || self.reload().is_err() {
+        if (self.dirty() || self.reload().is_err())
+            && matches!(self.notice, Notice::None | Notice::Deleted)
+        {
             self.notice = Notice::ChangedOnDisk;
         }
     }
@@ -67,6 +78,35 @@ impl OpenFile {
         self.modified = modified_time(&self.path);
         self.notice = Notice::None;
         Ok(())
+    }
+
+    pub fn save(&mut self, scratch: &Path, stem: &str) -> io::Result<SaveOutcome> {
+        match fs::read_to_string(&self.path) {
+            Ok(disk) if disk != self.base => {}
+            Ok(_) => {
+                self.overwrite()?;
+                return Ok(SaveOutcome::Saved);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                self.overwrite()?;
+                return Ok(SaveOutcome::Saved);
+            }
+            Err(err) => return Err(err),
+        }
+        match merge::three_way(scratch, stem, &self.text, &self.base, &self.path)? {
+            Merge::Clean(merged) => {
+                fs::write(&self.path, &merged)?;
+                self.text = merged.clone();
+                self.base = merged;
+                self.modified = modified_time(&self.path);
+                self.notice = Notice::None;
+                Ok(SaveOutcome::Merged)
+            }
+            Merge::Conflict(backups) => {
+                self.notice = Notice::Conflict;
+                Ok(SaveOutcome::Conflict(backups))
+            }
+        }
     }
 
     pub(crate) fn reload(&mut self) -> io::Result<()> {
@@ -87,7 +127,6 @@ fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
 mod tests {
     use super::*;
     use crate::test_support::fixture;
-    use std::path::Path;
     use std::time::Duration;
 
     fn bump_mtime(path: &Path) {
@@ -169,5 +208,79 @@ mod tests {
         file.check_disk();
         assert_eq!(file.notice, Notice::Deleted);
         assert_eq!(file.text, "old");
+    }
+
+    #[test]
+    fn dirty_check_keeps_a_conflict_notice() {
+        let dir = fixture("open-file-keep-conflict");
+        let path = dir.join("a.md");
+        fs::write(&path, "old").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.text = "mine".into();
+        file.notice = Notice::Conflict;
+        fs::write(&path, "claude").unwrap();
+        bump_mtime(&path);
+        file.check_disk();
+        assert_eq!(file.notice, Notice::Conflict);
+    }
+
+    #[test]
+    fn save_writes_when_disk_matches_base() {
+        let dir = fixture("open-file-save-plain");
+        let path = dir.join("a.md");
+        fs::write(&path, "a").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.text = "b".into();
+        assert_eq!(file.save(&dir, "s1").unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "b");
+    }
+
+    #[test]
+    fn save_merges_content_change_even_with_same_mtime() {
+        let dir = fixture("open-file-save-merge");
+        let path = dir.join("a.md");
+        fs::write(&path, "a\nb\nc\n").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let recorded = fs::metadata(&path).unwrap().modified().unwrap();
+        file.text = "A\nb\nc\n".into();
+        fs::write(&path, "a\nb\nC\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(recorded)
+            .unwrap();
+        assert_eq!(file.save(&dir, "s2").unwrap(), SaveOutcome::Merged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A\nb\nC\n");
+        assert_eq!(file.text, "A\nb\nC\n");
+        assert!(!file.dirty());
+    }
+
+    #[test]
+    fn save_reports_conflict_without_writing() {
+        let dir = fixture("open-file-save-conflict");
+        let path = dir.join("a.md");
+        fs::write(&path, "a\n").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.text = "mine\n".into();
+        fs::write(&path, "theirs\n").unwrap();
+        assert!(matches!(
+            file.save(&dir, "s3").unwrap(),
+            SaveOutcome::Conflict(_)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
+        assert_eq!(file.notice, Notice::Conflict);
+    }
+
+    #[test]
+    fn save_recreates_a_deleted_file() {
+        let dir = fixture("open-file-save-deleted");
+        let path = dir.join("a.md");
+        fs::write(&path, "a").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        fs::remove_file(&path).unwrap();
+        file.text = "x".into();
+        assert_eq!(file.save(&dir, "s4").unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x");
     }
 }
