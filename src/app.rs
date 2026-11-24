@@ -184,6 +184,11 @@ impl App {
                         None => self.request_close(ctx, self.active),
                     }
                 }
+                Shortcut::Save => {
+                    if let Some(tab) = self.tabs.get_mut(&self.active) {
+                        tab.save_shown();
+                    }
+                }
                 Shortcut::OpenPicker => {
                     if let Some(tab) = self.tabs.get(&self.active) {
                         self.picker.open(tab.list_files().1);
@@ -283,6 +288,14 @@ impl App {
             Closing::File(..) => "Close this file? Unsaved changes will be lost.",
             Closing::Tab(id) if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) => {
                 "Close this tab? Unsaved file changes will be lost."
+            }
+            Closing::Tab(id)
+                if self
+                    .tabs
+                    .get(&id)
+                    .is_some_and(|tab| tab.files().has_unsaved()) =>
+            {
+                "Close this tab? Its running process will be stopped and unsaved file changes will be lost."
             }
             Closing::Tab(_) => "Close this tab? Its running process will be stopped.",
         }

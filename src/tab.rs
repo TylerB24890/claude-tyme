@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
@@ -11,7 +12,8 @@ use eframe::egui;
 use egui_commonmark::CommonMarkCache;
 
 use crate::activity::Activity;
-use crate::editor::open_file::OpenFiles;
+use crate::editor::merge::Backups;
+use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome};
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
 use crate::input::completion_list::CompletionList;
@@ -22,7 +24,7 @@ use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::layout::TabId;
 use crate::project_files;
-use crate::render::file_pane;
+use crate::render::file_pane::{self, PaneAction};
 use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
@@ -34,6 +36,8 @@ use crate::terminal::keys::claude_submit;
 use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::Signal;
 
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 pub enum TabEvent {
     Exit,
     Title(String),
@@ -42,6 +46,7 @@ pub enum TabEvent {
 }
 
 pub struct Tab {
+    id: TabId,
     session: Session,
     paths: ShellPaths,
     grid: GridView,
@@ -66,6 +71,9 @@ pub struct Tab {
     files: OpenFiles,
     markdown: CommonMarkCache,
     pane_focused: bool,
+    merges: usize,
+    pending_merge: Option<Backups>,
+    last_check: Option<Instant>,
 }
 
 impl Tab {
@@ -84,6 +92,7 @@ impl Tab {
         let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
 
         Ok(Tab {
+            id,
             session,
             paths,
             grid: GridView::default(),
@@ -110,6 +119,9 @@ impl Tab {
             files: OpenFiles::default(),
             markdown: CommonMarkCache::default(),
             pane_focused: false,
+            merges: 0,
+            pending_merge: None,
+            last_check: None,
         })
     }
 
@@ -170,6 +182,7 @@ impl Tab {
         if let Ok(entries) = self.claude_history_load.try_recv() {
             self.claude_history = History::new(entries);
         }
+        self.check_files(ctx);
         tab_events
     }
 
@@ -285,14 +298,57 @@ impl Tab {
     }
 
     pub fn show_pane(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
+        let Some(file) = self.files.shown_mut() else {
+            return;
+        };
+        let action = file_pane::show(
+            ui,
+            self.id,
+            file,
+            &mut self.markdown,
+            fonts.regular.clone(),
+            self.pane_focused,
+        );
+        match action {
+            PaneAction::Overwrite => {
+                if let Err(err) = file.overwrite() {
+                    file.notice = save_failed(&err);
+                }
+                self.pending_merge = None;
+            }
+            PaneAction::Cancel => {
+                file.notice = Notice::ChangedOnDisk;
+                self.pending_merge = None;
+            }
+            PaneAction::MergeWithClaude | PaneAction::None => {}
+        }
+    }
+
+    pub fn save_shown(&mut self) {
+        let Some(file) = self.files.shown_mut() else {
+            return;
+        };
+        self.merges += 1;
+        let stem = format!("merge-{}", self.merges);
+        if let Some(backups) = save_file(file, &self.paths.session_dir, &stem) {
+            self.pending_merge = Some(backups);
+        }
+    }
+
+    fn check_files(&mut self, ctx: &egui::Context) {
+        if self.files.files.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(POLL_INTERVAL);
+        if self
+            .last_check
+            .is_some_and(|checked| checked.elapsed() < POLL_INTERVAL)
+        {
+            return;
+        }
+        self.last_check = Some(Instant::now());
         if let Some(file) = self.files.shown_mut() {
-            file_pane::show(
-                ui,
-                file,
-                &mut self.markdown,
-                fonts.regular.clone(),
-                self.pane_focused,
-            );
+            file.check_disk();
         }
     }
 
@@ -536,6 +592,21 @@ impl Tab {
     }
 }
 
+fn save_failed(err: &io::Error) -> Notice {
+    Notice::MergeFailed(format!("Couldn't save: {err}"))
+}
+
+fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) -> Option<Backups> {
+    match file.save(scratch, stem) {
+        Ok(SaveOutcome::Conflict(backups)) => Some(backups),
+        Ok(_) => None,
+        Err(err) => {
+            file.notice = save_failed(&err);
+            None
+        }
+    }
+}
+
 /// Escaped with backslashes like Terminal.app does on a drop, since that is what Claude Code expects to receive.
 fn escape_paths(paths: &[PathBuf]) -> String {
     let mut text = String::new();
@@ -612,6 +683,33 @@ mod tests {
         assert_eq!(
             escape_paths(&paths),
             "/Users/me/Screen\\ Shot\\ \\(1\\).png /tmp/it\\'s.txt /tmp/résumé-v2.pdf "
+        );
+    }
+
+    #[test]
+    fn save_file_returns_backups_on_conflict() {
+        let dir = fixture("save-conflict");
+        let path = dir.join("a.md");
+        std::fs::write(&path, "one\n").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.text = "mine\n".into();
+        std::fs::write(&path, "theirs\n").unwrap();
+        assert!(save_file(&mut file, &dir, "merge-1").is_some());
+        assert_eq!(file.notice, Notice::Conflict);
+    }
+
+    #[test]
+    fn save_file_reports_a_write_error() {
+        let dir = fixture("save-error");
+        let path = dir.join("gone/a.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "one\n").unwrap();
+        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        file.text = "mine\n".into();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(save_file(&mut file, &dir, "merge-1").is_none());
+        assert!(
+            matches!(&file.notice, Notice::MergeFailed(text) if text.starts_with("Couldn't save: "))
         );
     }
 

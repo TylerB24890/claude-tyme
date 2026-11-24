@@ -1,7 +1,9 @@
 use eframe::egui::{self, Align, EventFilter, FontId, Layout, ScrollArea, Sense, TextEdit};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use crate::editor::open_file::{OpenFile, ViewMode};
+use crate::editor::open_file::{Notice, OpenFile, ViewMode};
+use crate::layout::TabId;
+use crate::render::theme::ERROR;
 
 const HOLD_FOCUS: EventFilter = EventFilter {
     tab: true,
@@ -20,12 +22,13 @@ pub enum PaneAction {
 /// The editor and the preview share one id, so the pane keeps focus when the mode switches.
 pub fn show(
     ui: &mut egui::Ui,
+    tab: TabId,
     file: &mut OpenFile,
     cache: &mut CommonMarkCache,
     font: FontId,
     focused: bool,
 ) -> PaneAction {
-    let id = egui::Id::unique(("file-pane", &file.path));
+    let id = egui::Id::unique(("file-pane", tab.0, &file.path));
     ui.horizontal(|ui| {
         let dot = if file.dirty() { " ●" } else { "" };
         ui.label(format!("{}{dot}", file.label));
@@ -35,20 +38,26 @@ pub fn show(
         });
     });
     ui.separator();
+    let action = notice_bar(ui, &file.notice);
     let response = match file.mode {
         ViewMode::Preview => {
             let rect = ui.available_rect_before_wrap();
-            ScrollArea::vertical().show(ui, |ui| {
-                CommonMarkViewer::new().show(ui, cache, &file.text);
-            });
+            ScrollArea::vertical()
+                .id_salt((id, "preview"))
+                .show(ui, |ui| {
+                    CommonMarkViewer::new().show(ui, cache, &file.text);
+                });
             ui.interact(rect, id, Sense::focusable_noninteractive())
         }
         ViewMode::Markdown => {
+            let editable = file.notice != Notice::Merging;
             ScrollArea::vertical()
+                .id_salt((id, "markdown"))
                 .show(ui, |ui| {
                     ui.add(
                         TextEdit::multiline(&mut file.text)
                             .id(id)
+                            .interactive(editable)
                             .font(font)
                             .event_filter(HOLD_FOCUS)
                             .desired_width(f32::INFINITY),
@@ -64,5 +73,40 @@ pub fn show(
     } else {
         response.request_focus();
     }
-    PaneAction::None
+    action
+}
+
+fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
+    let mut action = PaneAction::None;
+    match notice {
+        Notice::None => return action,
+        Notice::ChangedOnDisk => {
+            ui.label("Changed on disk, will merge on save.");
+        }
+        Notice::Deleted => {
+            ui.label("Deleted on disk. Cmd+S writes it back.");
+        }
+        Notice::Conflict => {
+            ui.horizontal(|ui| {
+                ui.label("Both you and the disk changed the same lines.");
+                if ui.button("Merge with Claude").clicked() {
+                    action = PaneAction::MergeWithClaude;
+                }
+                if ui.button("Overwrite with mine").clicked() {
+                    action = PaneAction::Overwrite;
+                }
+                if ui.button("Cancel").clicked() {
+                    action = PaneAction::Cancel;
+                }
+            });
+        }
+        Notice::MergeFailed(reason) => {
+            ui.colored_label(ERROR, reason);
+        }
+        Notice::Merging => {
+            ui.label("Claude is merging…");
+        }
+    }
+    ui.separator();
+    action
 }
