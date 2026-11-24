@@ -182,6 +182,7 @@ impl Tab {
         }
         let mut state = self.input.state(ctx);
         state.completing = self.completion.is_open();
+        state.suggesting = self.suggestion(ctx).is_some();
         let selection = self.grid.selection_text(&self.session);
         let held = std::mem::take(&mut self.held);
         self.paste_paths(ctx);
@@ -225,8 +226,10 @@ impl Tab {
 
     pub fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) {
         if self.mode.box_active() {
+            let ghost = self.suggestion(ui.ctx());
+            let ghost = ghost.as_deref();
             if self.mode.is_claude() {
-                self.input.show(ui, BoxKind::Claude, fonts, None);
+                self.input.show(ui, BoxKind::Claude, fonts, None, ghost);
                 return;
             }
             let font = fonts.regular.clone();
@@ -237,7 +240,7 @@ impl Tab {
                 ui.fonts_mut(|f| f.layout_job(layout_job(text, &tokens, font.clone(), wrap_width)))
             };
             self.input
-                .show(ui, BoxKind::Shell, fonts, Some(&mut layouter));
+                .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
             return;
         }
         let status = match self.mode {
@@ -325,6 +328,7 @@ impl Tab {
             Route::CompleteDown => self.completion.move_selection(true),
             Route::CompleteAccept => self.accept_completion(ctx, None),
             Route::CompleteClose => self.completion.dismiss(),
+            Route::AcceptSuggestion => self.accept_suggestion(ctx),
             Route::Box | Route::Toggle | Route::Ignore => {}
         }
     }
@@ -366,6 +370,28 @@ impl Tab {
         if let Some(entry) = entry.map(str::to_owned) {
             self.input.set_text(ctx, entry.clone());
             self.recalled = Some(entry);
+        }
+    }
+
+    fn suggestion(&self, ctx: &egui::Context) -> Option<String> {
+        let text = self.input.text();
+        if self.recalled.is_some()
+            || self.completion.is_open()
+            || self.input.cursor(ctx) != Some(text.chars().count())
+        {
+            return None;
+        }
+        let history = match self.mode {
+            Mode::Claude(_) => &self.claude_history,
+            _ => &self.shell_history,
+        };
+        history.suggest(text).map(str::to_owned)
+    }
+
+    fn accept_suggestion(&mut self, ctx: &egui::Context) {
+        if let Some(rest) = self.suggestion(ctx) {
+            let text = format!("{}{rest}", self.input.text());
+            self.input.set_text(ctx, text);
         }
     }
 

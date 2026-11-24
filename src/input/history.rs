@@ -141,6 +141,16 @@ impl History {
     pub fn reset(&mut self) {
         self.cursor = None;
     }
+
+    pub fn suggest(&self, typed: &str) -> Option<&str> {
+        if typed.is_empty() {
+            return None;
+        }
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| entry.strip_prefix(typed).filter(|rest| !rest.is_empty()))
+    }
 }
 
 #[cfg(test)]

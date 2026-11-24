@@ -16,6 +16,7 @@ pub struct BoxState {
     pub on_first_row: bool,
     pub on_last_row: bool,
     pub completing: bool,
+    pub suggesting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +34,7 @@ pub enum Route {
     CompleteDown,
     CompleteAccept,
     CompleteClose,
+    AcceptSuggestion,
     Ignore,
 }
 
@@ -180,6 +182,10 @@ pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) ->
         }
     }
 
+    if state.suggesting && mods.is_none() && matches!(key, Key::ArrowRight | Key::Tab) {
+        return Route::AcceptSuggestion;
+    }
+
     match key {
         Key::Enter if mods.is_none() && claude && state.empty => Route::Ignore,
         Key::Enter if mods.is_none() => Route::Submit,
@@ -239,24 +245,28 @@ mod tests {
         on_first_row: true,
         on_last_row: true,
         completing: false,
+        suggesting: false,
     };
     const TYPED: BoxState = BoxState {
         empty: false,
         on_first_row: false,
         on_last_row: false,
         completing: false,
+        suggesting: false,
     };
     const FIRST_ROW: BoxState = BoxState {
         empty: false,
         on_first_row: true,
         on_last_row: false,
         completing: false,
+        suggesting: false,
     };
     const COMPLETING: BoxState = BoxState {
         empty: false,
         on_first_row: true,
         on_last_row: true,
         completing: true,
+        suggesting: false,
     };
     const MIDDLE_ROW: BoxState = TYPED;
     const LAST_ROW: BoxState = BoxState {
@@ -264,6 +274,7 @@ mod tests {
         on_first_row: false,
         on_last_row: true,
         completing: false,
+        suggesting: false,
     };
 
     #[test]

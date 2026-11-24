@@ -1,11 +1,11 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::text::{CCursor, CCursorRange, CharIndex};
-use eframe::egui::text_edit::TextEditState;
+use eframe::egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob, TextFormat};
+use eframe::egui::text_edit::{TextEditOutput, TextEditState};
 use eframe::egui::{
-    self, Button, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Popup,
-    ScrollArea, SetOpenCommand, TextBuffer, TextEdit, ViewportCommand,
+    self, Button, EventFilter, FontId, Galley, Id, Key, KeyboardShortcut, Modifiers, PointerButton,
+    Popup, ScrollArea, SetOpenCommand, TextBuffer, TextEdit, ViewportCommand,
 };
 
 use crate::input::routing::BoxState;
@@ -50,6 +50,7 @@ impl InputBox {
             on_first_row,
             on_last_row,
             completing: false,
+            suggesting: false,
         }
     }
 
@@ -59,6 +60,7 @@ impl InputBox {
         kind: BoxKind,
         fonts: &TermFonts,
         layouter: Option<Layouter<'_>>,
+        ghost: Option<&str>,
     ) {
         let hint = match kind {
             BoxKind::Shell => "Type a command",
@@ -88,7 +90,13 @@ impl InputBox {
         }
         let output = ScrollArea::vertical()
             .stick_to_bottom(true)
-            .show(ui, |ui| edit.show(ui))
+            .show(ui, |ui| {
+                let output = edit.show(ui);
+                if let Some(ghost) = ghost {
+                    paint_ghost(ui, &output, ghost, fonts.regular.clone());
+                }
+                output
+            })
             .inner;
         if ui.memory(|m| m.focused().is_none()) {
             output.response.request_focus();
@@ -206,6 +214,18 @@ impl InputBox {
         state.clear_undoer();
         state.store(ctx, self.id);
     }
+}
+
+/// TextEdit maps its cursor onto every galley char, so the suggestion is painted beside the galley rather than laid out in it.
+fn paint_ghost(ui: &egui::Ui, output: &TextEditOutput, ghost: &str, font: FontId) {
+    let end = output.galley.pos_from_cursor(output.galley.end());
+    let color = ui.visuals().weak_text_color();
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = output.galley.job.wrap.max_width;
+    job.append(ghost, end.min.x, TextFormat::simple(font, color));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let pos = output.galley_pos + egui::vec2(0.0, end.min.y);
+    ui.painter().galley(pos, galley, color);
 }
 
 #[cfg(test)]
