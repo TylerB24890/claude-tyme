@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align, Button, EventFilter, FontId, Layout, ScrollArea, Sense, TextEdit};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use crate::editor::open_file::{Notice, OpenFile, ViewMode};
+use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
 use crate::render::theme::ERROR;
 
@@ -36,8 +36,10 @@ pub fn show(
             ui.label(format!("{}{dot}", file.label));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = ui.add(Button::new("×").frame(false)).clicked();
-                ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
-                ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
+                if is_markdown(&file.path) {
+                    ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
+                    ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
+                }
                 close
             })
             .inner

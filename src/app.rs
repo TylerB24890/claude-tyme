@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::editor::open_file::open_error_text;
 use crate::editor::tree::FileTree;
 use crate::input::completion;
 use crate::input::picker::Picker;
@@ -279,15 +280,22 @@ impl App {
         let Some(tab) = self.tabs.get_mut(&self.active) else {
             return;
         };
-        let opened = std::fs::canonicalize(&path).and_then(|full| {
+        let resolved = std::fs::canonicalize(&path).and_then(|full| {
             let cwd = std::fs::canonicalize(tab.cwd())?;
             let label = completion::relative(&full, &cwd);
-            tab.files_mut().open(full, label)
+            Ok((full, label))
         });
+        let opened = match resolved {
+            Ok((full, label)) => tab
+                .files_mut()
+                .open(full, label.clone())
+                .map_err(|err| open_error_text(&label, &err)),
+            Err(err) => Err(open_error_text(&path.to_string_lossy(), &err)),
+        };
         match opened {
             Ok(()) => self.open_error = None,
-            Err(err) => {
-                self.open_error = Some(err.to_string());
+            Err(text) => {
+                self.open_error = Some(text);
                 self.open_error_at = Instant::now();
             }
         }

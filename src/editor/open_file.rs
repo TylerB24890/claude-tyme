@@ -5,6 +5,8 @@ use std::time::SystemTime;
 
 use super::merge::{self, Backups, Merge};
 
+pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ViewMode {
     Preview,
@@ -41,14 +43,25 @@ pub struct OpenFile {
 
 impl OpenFile {
     pub fn open(path: PathBuf, label: String) -> io::Result<OpenFile> {
+        if fs::metadata(&path)?.len() > MAX_OPEN_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "file is larger than the open limit",
+            ));
+        }
         let text = fs::read_to_string(&path)?;
         let modified = modified_time(&path);
+        let mode = if is_markdown(&path) {
+            ViewMode::Preview
+        } else {
+            ViewMode::Markdown
+        };
         Ok(OpenFile {
             path,
             label,
             base: text.clone(),
             text,
-            mode: ViewMode::Preview,
+            mode,
             notice: Notice::None,
             pending: None,
             modified,
@@ -165,6 +178,19 @@ impl OpenFiles {
     }
 }
 
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+pub fn open_error_text(label: &str, err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::FileTooLarge => format!("{label} is larger than 1 MB."),
+        io::ErrorKind::InvalidData => format!("{label} isn't a text file."),
+        _ => format!("Couldn't open {label}: {err}"),
+    }
+}
+
 fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
@@ -246,6 +272,37 @@ mod tests {
         assert_eq!(file.text, "# Hi\r\nno final newline");
         assert_eq!(file.mode, ViewMode::Preview);
         assert!(!file.dirty());
+    }
+
+    #[test]
+    fn markdown_opens_in_preview_and_other_files_in_the_editor() {
+        let dir = fixture("open-file-modes");
+        for (name, mode) in [
+            ("a.md", ViewMode::Preview),
+            ("README.MD", ViewMode::Preview),
+            ("main.rs", ViewMode::Markdown),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, "x").unwrap();
+            assert_eq!(OpenFile::open(path, name.into()).unwrap().mode, mode);
+        }
+    }
+
+    #[test]
+    fn files_over_the_limit_do_not_open() {
+        let dir = fixture("open-file-too-large");
+        let path = dir.join("big.log");
+        fs::write(&path, vec![b'a'; MAX_OPEN_BYTES as usize + 1]).unwrap();
+        let err = OpenFile::open(path, "big.log".into()).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn open_error_text_explains_why() {
+        let text = |kind| open_error_text("f", &io::Error::new(kind, "x"));
+        assert_eq!(text(io::ErrorKind::FileTooLarge), "f is larger than 1 MB.");
+        assert_eq!(text(io::ErrorKind::InvalidData), "f isn't a text file.");
+        assert_eq!(text(io::ErrorKind::NotFound), "Couldn't open f: x");
     }
 
     #[test]

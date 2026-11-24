@@ -13,10 +13,10 @@ const WIDTH_RATIO: f32 = 0.6;
 const TOP_GAP: f32 = 12.0;
 const LOADING_REPAINT: Duration = Duration::from_millis(50);
 
-pub fn markdown_only(entries: Vec<Entry>) -> Vec<Entry> {
+pub fn files_only(entries: Vec<Entry>) -> Vec<Entry> {
     entries
         .into_iter()
-        .filter(|e| e.path.to_lowercase().ends_with(".md"))
+        .filter(|e| !e.path.ends_with('/'))
         .collect()
 }
 
@@ -138,7 +138,7 @@ impl Picker {
         };
         match receiver.try_recv() {
             Ok(entries) => {
-                self.entries = markdown_only(entries);
+                self.entries = files_only(entries);
                 self.matches = rank(&self.entries, &self.query);
                 self.selected = self.selected.min(self.matches.len().saturating_sub(1));
                 self.loading = None;
@@ -154,22 +154,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn markdown_only_keeps_md_files() {
-        let entries = [
-            "docs/",
-            "docs/a.md",
-            "README.MD",
-            "src/main.rs",
-            "notes.mdx",
-        ]
-        .map(|p| Entry {
+    fn files_only_drops_folders() {
+        let entries = ["docs/", "docs/a.md", "src/main.rs"].map(|p| Entry {
             path: p.into(),
             under_cwd: true,
         });
-        let kept: Vec<_> = markdown_only(entries.to_vec())
+        let kept: Vec<_> = files_only(entries.to_vec())
             .into_iter()
             .map(|e| e.path)
             .collect();
-        assert_eq!(kept, ["docs/a.md", "README.MD"]);
+        assert_eq!(kept, ["docs/a.md", "src/main.rs"]);
     }
 }
