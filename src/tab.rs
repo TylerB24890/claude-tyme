@@ -29,7 +29,7 @@ use crate::render::fonts::TermFonts;
 use crate::render::grid_view::GridView;
 use crate::render::palette::Palette;
 use crate::render::sidebar::{FileRow, TabRow};
-use crate::render::theme::STATUS_COLOR;
+use crate::render::theme::{CLAUDE, STATUS_COLOR};
 use crate::session::support_dir;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::claude_submit;
@@ -37,6 +37,7 @@ use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::{ClaudeSignal, Signal};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const CLAUDE_COMMAND: &str = "claude";
 
 struct ClaudeMerge {
     path: PathBuf,
@@ -282,8 +283,15 @@ impl Tab {
                 let tokens = tokenize(text, &|word| is_known(names, cwd, home, word));
                 ui.fonts_mut(|f| f.layout_job(layout_job(text, &tokens, font.clone(), wrap_width)))
             };
-            self.input
-                .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
+            let mut run_claude = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                run_claude = claude_button(ui, fonts.regular.clone()).clicked();
+                self.input
+                    .show(ui, BoxKind::Shell, fonts, Some(&mut layouter), ghost);
+            });
+            if run_claude && !self.submit_pending {
+                self.run_shell(CLAUDE_COMMAND);
+            }
             return;
         }
         let status = match self.mode {
@@ -524,28 +532,31 @@ impl Tab {
 
     /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
     fn submit(&mut self, ctx: &egui::Context) {
-        let claude = self.mode.is_claude();
-        if !claude && self.submit_pending {
-            return;
-        }
-        let text = self.input.take();
-        let bytes = if claude {
-            claude_submit(&text)
+        if self.mode.is_claude() {
+            let text = self.input.take();
+            self.write_input(claude_submit(&text));
+            self.history_mut().push(text);
         } else {
-            match submit_bytes(&self.paths, &text) {
-                Ok(bytes) => {
-                    self.submit_pending = true;
-                    bytes
-                }
-                Err(_) => {
-                    self.input.set_text(ctx, text);
-                    return;
-                }
+            if self.submit_pending {
+                return;
             }
-        };
-        self.write_input(bytes);
-        self.history_mut().push(text);
+            let text = self.input.take();
+            if !self.run_shell(&text) {
+                self.input.set_text(ctx, text);
+                return;
+            }
+        }
         self.recalled = None;
+    }
+
+    fn run_shell(&mut self, text: &str) -> bool {
+        let Ok(bytes) = submit_bytes(&self.paths, text) else {
+            return false;
+        };
+        self.submit_pending = true;
+        self.write_input(bytes);
+        self.history_mut().push(text.to_owned());
+        true
     }
 
     fn recall(&mut self, ctx: &egui::Context, older: bool) {
@@ -772,6 +783,21 @@ fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> boo
         None => cwd.join(word),
     };
     word.contains('/') && path.exists()
+}
+
+fn claude_button(ui: &mut egui::Ui, font: egui::FontId) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(font.size, font.size), egui::Sense::click());
+    let color = if response.hovered() {
+        CLAUDE
+    } else {
+        STATUS_COLOR
+    };
+    ui.painter()
+        .text(rect.center(), egui::Align2::CENTER_CENTER, "✳", font, color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Run claude")
 }
 
 #[cfg(test)]
