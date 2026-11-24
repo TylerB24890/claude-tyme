@@ -58,6 +58,7 @@ pub struct App {
     open_error: Option<String>,
     open_error_at: Instant,
     menu: AppMenu,
+    reveal: Option<PathBuf>,
 }
 
 impl App {
@@ -98,6 +99,7 @@ impl App {
             open_error: None,
             open_error_at: Instant::now(),
             menu: AppMenu::install(&cc.egui_ctx).map_err(std::io::Error::other)?,
+            reveal: None,
         };
         app.restore(&cc.egui_ctx, &session);
         if app.tabs.is_empty() {
@@ -289,10 +291,8 @@ impl App {
             .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
     }
 
-    fn open_path(&mut self, path: PathBuf) {
-        let Some(tab) = self.tabs.get_mut(&self.active) else {
-            return;
-        };
+    fn open_path(&mut self, path: PathBuf) -> Option<PathBuf> {
+        let tab = self.tabs.get_mut(&self.active)?;
         let resolved = std::fs::canonicalize(&path).and_then(|full| {
             let cwd = std::fs::canonicalize(tab.cwd())?;
             let label = completion::relative(&full, &cwd);
@@ -301,15 +301,20 @@ impl App {
         let opened = match resolved {
             Ok((full, label)) => tab
                 .files_mut()
-                .open(full, label.clone())
+                .open(full.clone(), label.clone())
+                .map(|()| full)
                 .map_err(|err| open_error_text(&label, &err)),
             Err(err) => Err(open_error_text(&path.to_string_lossy(), &err)),
         };
         match opened {
-            Ok(()) => self.open_error = None,
+            Ok(full) => {
+                self.open_error = None;
+                Some(full)
+            }
             Err(text) => {
                 self.open_error = Some(text);
                 self.open_error_at = Instant::now();
+                None
             }
         }
     }
@@ -528,16 +533,22 @@ impl eframe::App for App {
                 tree.reload();
                 tree
             });
+            if let Some(file) = self.reveal.take()
+                && let Ok(relative) = file.strip_prefix(&tree.root)
+            {
+                tree.reveal(relative);
+            }
             if tree.receive() {
                 ctx.request_repaint_after(TREE_POLL);
             }
+            let scroll_to = tree.take_reveal_row();
             let panel = egui::Panel::left("file-tree")
                 .resizable(true)
                 .default_size(SIDEBAR_WIDTH)
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
                 .show(ui, |ui| {
-                    file_tree::show(ui, tree, shown, &unsaved, fonts.regular.clone())
+                    file_tree::show(ui, tree, shown, &unsaved, scroll_to, fonts.regular.clone())
                 });
             ui.painter().vline(
                 panel.response.rect.left(),
@@ -672,8 +683,11 @@ impl eframe::App for App {
                         }
                     });
             });
-        if let Some(path) = chosen {
-            self.open_path(self.active_dir().join(path));
+        if let Some(path) = chosen
+            && let Some(full) = self.open_path(self.active_dir().join(path))
+        {
+            self.show_tree = true;
+            self.reveal = Some(full);
         }
     }
 }

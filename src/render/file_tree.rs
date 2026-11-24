@@ -25,6 +25,7 @@ pub fn show(
     tree: &FileTree,
     shown: Option<&Path>,
     unsaved: &[&Path],
+    scroll_to: Option<usize>,
     font: FontId,
 ) -> TreeAction {
     let mut action = TreeAction::None;
@@ -32,61 +33,64 @@ pub fn show(
     let text_height = ui.fonts_mut(|f| f.row_height(&font));
     let row_height = text_height + 2.0 * ROW_MARGIN as f32;
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, rows.len(), |ui, range| {
-            for &(depth, node) in &rows[range] {
-                let path = tree.root.join(&node.path);
-                let selected = shown == Some(path.as_path());
-                let dot = if unsaved.contains(&path.as_path()) {
-                    " ●"
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(row) = scroll_to {
+        let offset = row as f32 * row_height - ui.available_height() / 2.0;
+        area = area.vertical_scroll_offset(offset.max(0.0));
+    }
+    area.show_rows(ui, row_height, rows.len(), |ui, range| {
+        for &(depth, node) in &rows[range] {
+            let path = tree.root.join(&node.path);
+            let selected = shown == Some(path.as_path());
+            let dot = if unsaved.contains(&path.as_path()) {
+                " ●"
+            } else {
+                ""
+            };
+            let fill = if selected {
+                SELECTED
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let response = egui::Frame::NONE
+                .fill(fill)
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(6, ROW_MARGIN))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add_space(depth as f32 * INDENT);
+                        let marker = match (node.is_dir, tree.is_expanded(&node.path)) {
+                            (true, true) => "▾",
+                            (true, false) => "▸",
+                            (false, _) => " ",
+                        };
+                        ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
+                        let (icon, _) =
+                            ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
+                        paint_icon(ui.painter(), icon, node, &font);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{}{dot}", node.name))
+                                    .font(font.clone())
+                                    .color(TEXT),
+                            )
+                            .truncate(),
+                        );
+                    });
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                action = if node.is_dir {
+                    TreeAction::Toggle(node.path.clone())
                 } else {
-                    ""
+                    TreeAction::Open(node.path.clone())
                 };
-                let fill = if selected {
-                    SELECTED
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-                let response = egui::Frame::NONE
-                    .fill(fill)
-                    .corner_radius(6)
-                    .inner_margin(Margin::symmetric(6, ROW_MARGIN))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.add_space(depth as f32 * INDENT);
-                            let marker = match (node.is_dir, tree.is_expanded(&node.path)) {
-                                (true, true) => "▾",
-                                (true, false) => "▸",
-                                (false, _) => " ",
-                            };
-                            ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
-                            let (icon, _) =
-                                ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
-                            paint_icon(ui.painter(), icon, node, &font);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("{}{dot}", node.name))
-                                        .font(font.clone())
-                                        .color(TEXT),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if response.clicked() {
-                    action = if node.is_dir {
-                        TreeAction::Toggle(node.path.clone())
-                    } else {
-                        TreeAction::Open(node.path.clone())
-                    };
-                }
             }
-        });
+        }
+    });
     action
 }
 

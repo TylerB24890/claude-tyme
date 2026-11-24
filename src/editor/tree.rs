@@ -26,6 +26,7 @@ pub struct FileTree {
     children: Children,
     expanded: HashSet<PathBuf>,
     loading: Vec<Receiver<Loaded>>,
+    revealing: Option<PathBuf>,
 }
 
 fn sort(nodes: &mut [Node]) {
@@ -92,6 +93,7 @@ impl FileTree {
             children: Children::new(),
             expanded: HashSet::new(),
             loading: Vec::new(),
+            revealing: None,
         }
     }
 
@@ -110,6 +112,31 @@ impl FileTree {
             return !self.in_repo;
         }
         false
+    }
+
+    pub fn reveal(&mut self, file: &Path) {
+        for dir in file.ancestors().skip(1) {
+            if dir.as_os_str().is_empty() {
+                break;
+            }
+            if self.expanded.insert(dir.to_path_buf()) && !self.in_repo {
+                self.load_dir(dir.to_path_buf());
+            }
+        }
+        self.revealing = Some(file.to_path_buf());
+    }
+
+    /// Waits for folders still loading, so the row can appear before it is given up on.
+    pub fn take_reveal_row(&mut self) -> Option<usize> {
+        let target = self.revealing.as_ref()?;
+        let row = self
+            .rows()
+            .iter()
+            .position(|(_, node)| &node.path == target);
+        if row.is_some() || self.loading.is_empty() {
+            self.revealing = None;
+        }
+        row
     }
 
     pub fn is_expanded(&self, dir: &Path) -> bool {
