@@ -329,10 +329,9 @@ impl Tab {
                 file.pending = None;
             }
             PaneAction::MergeWithClaude => {
-                let Some(backups) = &file.pending else {
+                let Some(prompt) = merge_prompt_for(file) else {
                     return;
                 };
-                let prompt = merge_prompt(&file.path, backups);
                 let before = std::fs::read_to_string(&file.path).unwrap_or_default();
                 file.notice = Notice::Merging;
                 let path = file.path.clone();
@@ -373,12 +372,7 @@ impl Tab {
     }
 
     fn finish_merge(&mut self, ctx: &egui::Context, claude_merge: &ClaudeMerge, exited_ok: bool) {
-        let Some(file) = self
-            .files
-            .files
-            .iter_mut()
-            .find(|file| file.path == claude_merge.path)
-        else {
+        let Some(file) = merging_file(&mut self.files.files, &claude_merge.path) else {
             return;
         };
         let after = std::fs::read_to_string(&file.path).ok();
@@ -675,6 +669,21 @@ fn save_failed(err: &io::Error) -> Notice {
     Notice::MergeFailed(format!("Couldn't save: {err}"))
 }
 
+fn merging_file<'a>(files: &'a mut [OpenFile], path: &Path) -> Option<&'a mut OpenFile> {
+    files
+        .iter_mut()
+        .find(|file| file.path == path && file.notice == Notice::Merging)
+}
+
+fn merge_prompt_for(file: &mut OpenFile) -> Option<String> {
+    let backups = file.pending.as_ref()?;
+    if let Err(err) = std::fs::write(&backups.mine, &file.text) {
+        file.notice = save_failed(&err);
+        return None;
+    }
+    Some(merge_prompt(&file.path, backups))
+}
+
 fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
     if file.notice == Notice::Merging {
         return;
@@ -811,6 +820,38 @@ mod tests {
         assert!(
             matches!(&file.notice, Notice::MergeFailed(text) if text.starts_with("Couldn't save: "))
         );
+    }
+
+    #[test]
+    fn merge_prompt_for_backs_up_the_current_text() {
+        let dir = fixture("merge-prompt");
+        let mut file = conflicted_file(&dir, "a.md");
+        save_file(&mut file, &dir, "merge-1");
+        file.text = "mine, then more\n".into();
+        assert!(merge_prompt_for(&mut file).is_some());
+        let mine = file.pending.unwrap().mine;
+        assert_eq!(std::fs::read_to_string(mine).unwrap(), "mine, then more\n");
+    }
+
+    #[test]
+    fn merge_prompt_for_reports_a_backup_write_error() {
+        let dir = fixture("merge-prompt-error");
+        let mut file = conflicted_file(&dir, "a.md");
+        save_file(&mut file, &dir, "merge-1");
+        std::fs::remove_file(&file.pending.as_ref().unwrap().mine).unwrap();
+        std::fs::create_dir(&file.pending.as_ref().unwrap().mine).unwrap();
+        assert!(merge_prompt_for(&mut file).is_none());
+        assert!(matches!(&file.notice, Notice::MergeFailed(_)));
+    }
+
+    #[test]
+    fn merging_file_ignores_files_not_merging() {
+        let dir = fixture("merging-file");
+        let mut files = vec![conflicted_file(&dir, "a.md")];
+        let path = files[0].path.clone();
+        assert!(merging_file(&mut files, &path).is_none());
+        files[0].notice = Notice::Merging;
+        assert!(merging_file(&mut files, &path).is_some());
     }
 
     #[test]

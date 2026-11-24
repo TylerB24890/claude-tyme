@@ -199,6 +199,12 @@ impl App {
     }
 
     fn apply_sidebar(&mut self, ctx: &egui::Context, action: SidebarAction) {
+        if matches!(
+            action,
+            SidebarAction::Activate(_) | SidebarAction::ShowFile(..)
+        ) {
+            self.picker.close();
+        }
         match action {
             SidebarAction::Activate(id) => self.activate(id),
             SidebarAction::Toggle(id) => self.selection.toggle(id),
@@ -501,8 +507,8 @@ impl eframe::App for App {
             });
         if let Some(path) = chosen
             && let Some(tab) = self.tabs.get_mut(&self.active)
+            && let Ok(full) = std::fs::canonicalize(tab.cwd().join(&path))
         {
-            let full = tab.cwd().join(&path);
             let _ = tab.files_mut().open(full, path);
         }
     }
