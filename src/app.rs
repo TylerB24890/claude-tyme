@@ -27,6 +27,7 @@ const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 220.0;
+const TREE_WIDTH: f32 = 320.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
@@ -88,7 +89,7 @@ impl App {
             selection: Selection::default(),
             renaming: None,
             picker: Picker::default(),
-            show_tree: true,
+            show_tree: false,
             trees: HashMap::new(),
             open_error: None,
             open_error_at: Instant::now(),
@@ -508,20 +509,20 @@ impl eframe::App for App {
             if tree.receive() {
                 ctx.request_repaint_after(TREE_POLL);
             }
-            let action = egui::Panel::left("file-tree")
+            let panel = egui::Panel::left("file-tree")
                 .resizable(true)
-                .default_size(SIDEBAR_WIDTH)
+                .default_size(TREE_WIDTH)
                 .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
-                    left: 0,
-                    right: INSET,
-                    top: INSET,
-                    bottom: INSET,
-                }))
+                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
                 .show(ui, |ui| {
                     file_tree::show(ui, tree, shown, fonts.regular.clone())
-                })
-                .inner;
+                });
+            ui.painter().vline(
+                panel.response.rect.left(),
+                panel.response.rect.y_range(),
+                egui::Stroke::new(1.0, BORDER),
+            );
+            let action = panel.inner;
             match action {
                 TreeAction::Toggle(dir) => {
                     if tree.toggle(&dir) {
