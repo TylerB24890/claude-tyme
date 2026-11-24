@@ -204,6 +204,21 @@ fn header_button(
         .clicked()
 }
 
+fn paint_search(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let radius = ICON * 0.3;
+    let lens = center - egui::vec2(ICON * 0.12, ICON * 0.12);
+    painter.circle_stroke(lens, radius, stroke);
+    let reach = radius * std::f32::consts::FRAC_1_SQRT_2;
+    painter.line_segment(
+        [
+            lens + egui::vec2(reach, reach),
+            center + egui::vec2(ICON * 0.4, ICON * 0.4),
+        ],
+        stroke,
+    );
+}
+
 fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     let stroke = Stroke::new(1.5, color);
     let half = ICON / 2.0;
@@ -500,6 +515,9 @@ fn header(ui: &mut egui::Ui, tree_open: bool, actions: &mut Vec<SidebarAction>) 
             }
             if header_button(ui, "Toggle file explorer (Cmd+E)", tree_open, paint_folder) {
                 actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));
+            }
+            if header_button(ui, "Search files (Cmd+P)", false, paint_search) {
+                actions.push(SidebarAction::Shortcut(Shortcut::OpenPicker));
             }
         });
     });
