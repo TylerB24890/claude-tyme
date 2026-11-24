@@ -1,12 +1,18 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, FontId, Margin, RichText, Sense};
+use eframe::egui::{
+    self, Align2, FontId, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
+};
 
-use crate::editor::tree::FileTree;
-use crate::render::theme::{SELECTED, STATUS_COLOR, TEXT};
+use crate::editor::open_file::is_markdown;
+use crate::editor::tree::{FileTree, Node};
+use crate::render::theme::{ACCENT, FOLDER, SELECTED, STATUS_COLOR, TEXT};
 
 const INDENT: f32 = 12.0;
 const ROW_MARGIN: i8 = 2;
+const ICON: f32 = 12.0;
+const ICON_STROKE: f32 = 1.2;
+const FOLD: f32 = 3.0;
 
 pub enum TreeAction {
     None,
@@ -17,7 +23,8 @@ pub enum TreeAction {
 pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: FontId) -> TreeAction {
     let mut action = TreeAction::None;
     let rows = tree.rows();
-    let row_height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ROW_MARGIN as f32;
+    let text_height = ui.fonts_mut(|f| f.row_height(&font));
+    let row_height = text_height + 2.0 * ROW_MARGIN as f32;
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -43,6 +50,9 @@ pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: Font
                                 (false, _) => " ",
                             };
                             ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
+                            let (icon, _) =
+                                ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
+                            paint_icon(ui.painter(), icon, node, &font);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&node.name).font(font.clone()).color(TEXT),
@@ -63,4 +73,52 @@ pub fn show(ui: &mut egui::Ui, tree: &FileTree, shown: Option<&Path>, font: Font
             }
         });
     action
+}
+
+fn paint_icon(painter: &egui::Painter, rect: Rect, node: &Node, font: &FontId) {
+    let stroke = |color| Stroke::new(ICON_STROKE, color);
+    if node.is_dir {
+        let body = Rect::from_center_size(rect.center(), vec2(ICON, ICON * 0.75));
+        let tab_top = body.top() - FOLD / 2.0;
+        painter.rect_stroke(body, 1.5, stroke(FOLDER), egui::StrokeKind::Inside);
+        painter.add(Shape::line(
+            vec![
+                pos2(body.left() + 0.5, body.top()),
+                pos2(body.left() + 0.5, tab_top),
+                pos2(body.left() + ICON * 0.4, tab_top),
+                pos2(body.left() + ICON * 0.5, body.top()),
+            ],
+            stroke(FOLDER),
+        ));
+    } else if is_markdown(&node.path) {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "¶",
+            font.clone(),
+            ACCENT,
+        );
+    } else {
+        let page = Rect::from_center_size(rect.center(), vec2(ICON * 0.75, ICON));
+        let fold_x = page.right() - FOLD;
+        let fold_y = page.top() + FOLD;
+        painter.add(Shape::closed_line(
+            vec![
+                page.left_top(),
+                pos2(fold_x, page.top()),
+                pos2(page.right(), fold_y),
+                page.right_bottom(),
+                page.left_bottom(),
+            ],
+            stroke(STATUS_COLOR),
+        ));
+        painter.add(Shape::line(
+            vec![
+                pos2(fold_x, page.top()),
+                pos2(fold_x, fold_y),
+                pos2(page.right(), fold_y),
+            ],
+            stroke(STATUS_COLOR),
+        ));
+    }
 }

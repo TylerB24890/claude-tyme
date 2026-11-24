@@ -8,6 +8,7 @@ pub const BORDER: Color32 = Color32::from_rgb(0x2c, 0x30, 0x31);
 pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe6, 0xe7);
 pub const STATUS_COLOR: Color32 = Color32::from_rgb(0x7d, 0x83, 0x87);
 pub const ACCENT: Color32 = Color32::from_rgb(0x5f, 0xd3, 0x8d);
+pub const FOLDER: Color32 = Color32::from_rgb(0x6c, 0xa8, 0xe8);
 pub const CLAUDE: Color32 = Color32::from_rgb(0xe8, 0x87, 0x5b);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x5b, 0x5b);
 
