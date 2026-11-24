@@ -491,6 +491,7 @@ impl eframe::App for App {
                     self.active,
                     &self.selection,
                     &mut self.renaming,
+                    self.show_tree,
                 )
             })
             .inner;

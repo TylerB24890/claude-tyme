@@ -87,9 +87,10 @@ pub fn show(
     active: TabId,
     selection: &Selection,
     renaming: &mut Option<Rename>,
+    tree_open: bool,
 ) -> Vec<SidebarAction> {
     let mut actions = Vec::new();
-    header(ui, &mut actions);
+    header(ui, tree_open, &mut actions);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -181,12 +182,17 @@ fn tab_entry(
 fn header_button(
     ui: &mut egui::Ui,
     tooltip: &str,
+    active: bool,
     paint: fn(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(HEADER_BUTTON, HEADER_BUTTON), Sense::click());
-    let color = if response.hovered() {
+    if active || response.hovered() {
         ui.painter().rect_filled(rect, 4.0, SELECTED);
+    }
+    let color = if active {
+        ACCENT
+    } else if response.hovered() {
         TEXT
     } else {
         STATUS_COLOR
@@ -472,7 +478,7 @@ fn group_frame<R>(
         })
 }
 
-fn header(ui: &mut egui::Ui, actions: &mut Vec<SidebarAction>) {
+fn header(ui: &mut egui::Ui, tree_open: bool, actions: &mut Vec<SidebarAction>) {
     let drag = ui.interact(
         egui::Rect::from_min_size(
             ui.max_rect().min,
@@ -489,10 +495,10 @@ fn header(ui: &mut egui::Ui, actions: &mut Vec<SidebarAction>) {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
         ui.label(RichText::new("Tyme").size(16.0).color(TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if header_button(ui, "New tab (Cmd+T)", paint_plus) {
+            if header_button(ui, "New tab (Cmd+T)", false, paint_plus) {
                 actions.push(SidebarAction::Shortcut(Shortcut::NewTab));
             }
-            if header_button(ui, "Toggle file explorer (Cmd+E)", paint_folder) {
+            if header_button(ui, "Toggle file explorer (Cmd+E)", tree_open, paint_folder) {
                 actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));
             }
         });
