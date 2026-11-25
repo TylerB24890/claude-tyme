@@ -7,6 +7,7 @@ use eframe::egui::{
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
+use crate::editor::assist;
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
@@ -115,6 +116,10 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
         state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
         TextEdit::store_state(ui.ctx(), id, state);
     }
+    if editable && ui.memory(|memory| memory.has_focus(id)) {
+        indent_new_lines(ui, id, &file.text);
+    }
+    let revision = file.revision;
     let response = ScrollArea::vertical()
         .id_salt((id, "markdown"))
         .show(ui, |ui| {
@@ -137,6 +142,7 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
                     Some(Align::Center),
                 );
             }
+            bracket_marks(ui, id, &output, revision, digit);
             if let Some(line) = gutter(ui, id, &output, font.clone(), &file.diagnostics) {
                 ui.data_mut(|data| data.insert_temp(cursor_line_id(id), line));
             }
@@ -145,11 +151,72 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
         .inner;
     if response.changed() {
         file.touch();
+        ui.ctx().request_repaint();
     }
     if let Some(edit) = file.highlight.take_edit() {
         diagnostics::shift(&mut file.diagnostics, edit.at, edit.removed, edit.added);
     }
     response
+}
+
+/// Turns a plain Enter into text the editor inserts, since the editor's own Enter adds a bare newline.
+fn indent_new_lines(ui: &egui::Ui, id: egui::Id, text: &str) {
+    let cursor = TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| range.as_sorted_char_range().start.0);
+    let Some(cursor) = cursor else {
+        return;
+    };
+    ui.input_mut(|input| {
+        for event in &mut input.events {
+            let enter = matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            );
+            if enter {
+                *event = egui::Event::Text(assist::newline(text, cursor));
+            }
+        }
+    });
+}
+
+/// Outlines the bracket beside the cursor and its partner. The search is redone only when the text or the cursor changes.
+fn bracket_marks(ui: &egui::Ui, id: egui::Id, output: &TextEditOutput, revision: u64, width: f32) {
+    let Some(range) = output.cursor_range.filter(CCursorRange::is_empty) else {
+        return;
+    };
+    let cursor = range.primary.index.0;
+    let cache = id.with("brackets");
+    type Found = (u64, usize, Option<(usize, usize)>);
+    let known: Option<Found> = ui.data(|data| data.get_temp(cache));
+    let pair = match known {
+        Some((at_revision, at_cursor, pair)) if (at_revision, at_cursor) == (revision, cursor) => {
+            pair
+        }
+        _ => {
+            let pair = assist::matching_bracket(output.galley.text(), cursor);
+            ui.data_mut(|data| data.insert_temp(cache, (revision, cursor, pair)));
+            pair
+        }
+    };
+    let Some((open, close)) = pair else {
+        return;
+    };
+    for index in [open, close] {
+        let corner = output.galley.pos_from_cursor(CCursor::new(index));
+        let rect = egui::Rect::from_min_size(corner.min, egui::vec2(width, corner.height()));
+        ui.painter().rect_stroke(
+            rect.translate(output.galley_pos.to_vec2()),
+            2,
+            Stroke::new(1.0, STATUS_COLOR),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 fn jump_id(id: egui::Id) -> egui::Id {
@@ -339,8 +406,14 @@ mod tests {
     use eframe::egui::{Context, Pos2, RawInput, Rect};
 
     fn frame(ctx: &Context, file: &mut OpenFile) {
+        frame_with(ctx, file, Vec::new());
+    }
+
+    fn frame_with(ctx: &Context, file: &mut OpenFile, events: Vec<egui::Event>) {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 300.0))),
+            focused: true,
+            events,
             ..Default::default()
         };
         let mut cache = None;
@@ -379,5 +452,32 @@ mod tests {
         frame(&ctx, &mut file);
         let line: Option<usize> = ctx.data(|data| data.get_temp(cursor_line_id(id)));
         assert_eq!(line, Some(150));
+    }
+
+    #[test]
+    fn enter_keeps_the_indentation_and_brackets_are_matched() {
+        let dir = fixture("file-pane-indent");
+        let path = dir.join("a.js");
+        std::fs::write(&path, "if (x) {\n\ta();\n}").unwrap();
+        let mut file = OpenFile::open(path, "a.js".into()).unwrap();
+        let ctx = Context::default();
+        let id = egui::Id::unique(("file-pane", 1u64, &file.path));
+        frame(&ctx, &mut file);
+        ctx.data_mut(|data| data.insert_temp(jump_id(id), (0usize, 8usize)));
+        frame(&ctx, &mut file);
+        frame(&ctx, &mut file);
+        type Found = (u64, usize, Option<(usize, usize)>);
+        let found: Option<Found> = ctx.data(|data| data.get_temp(id.with("brackets")));
+        assert_eq!(found.unwrap().2, Some((7, 15)));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(&ctx, &mut file, vec![enter]);
+        assert_eq!(file.text, "if (x) {\n\t\n\ta();\n}");
+        assert_eq!(file.revision, 1);
     }
 }

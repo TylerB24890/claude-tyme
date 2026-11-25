@@ -1,3 +1,4 @@
+pub mod assist;
 pub mod diagnostics;
 pub mod format;
 pub mod lint;
