@@ -170,24 +170,25 @@ impl LanguageServers {
 
 impl Running {
     /// Sends the file when it is new or has changed and typing has paused, then asks for every open document's problems again, since a change in one file can add or clear problems in another.
-    fn send(&mut self, ctx: &egui::Context, file: &OpenFile, language: &str) {
+    fn send(&mut self, ctx: &egui::Context, file: &mut OpenFile, language: &str) {
         match self.documents.get(&file.path) {
-            Some(&sent) if sent == file.revision => return,
+            Some(&sent) if sent == file.doc.revision() => return,
             Some(_) => {
                 let waited = file.edited.elapsed();
                 if waited < SETTLE {
                     ctx.request_repaint_after(SETTLE - waited);
                     return;
                 }
-                let change = did_change(&file.path, file.revision, &file.text);
+                let change = did_change(&file.path, file.doc.revision(), file.doc.text());
                 self.server.send(change);
             }
             None => {
-                let open = did_open(&file.path, language, file.revision, &file.text);
+                let open = did_open(&file.path, language, file.doc.revision(), file.doc.text());
                 self.server.send(open);
             }
         }
-        self.documents.insert(file.path.clone(), file.revision);
+        self.documents
+            .insert(file.path.clone(), file.doc.revision());
         for path in self.documents.keys() {
             let id = self.server.next_id();
             self.server.send(diagnostic_request(id, path));

@@ -1,49 +1,76 @@
-const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+use ropey::Rope;
 
-/// What Enter inserts at a cursor given as a character offset: a newline, the current line's indentation, and one more level after an opening bracket.
-pub fn newline(text: &str, cursor: usize) -> String {
-    let before = &text[..byte_offset(text, cursor)];
-    let line = &before[before.rfind('\n').map_or(0, |end| end + 1)..];
-    let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
-    let opens = line
+const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+const UNIT_SEARCH_LINES: usize = 500;
+
+/// What Enter inserts after the given start of a line: a newline, that line's indentation, and one more level after an opening bracket.
+pub fn newline(before_cursor: &str, unit: &str) -> String {
+    let indent = &before_cursor[..before_cursor.len() - trim_indent(before_cursor).len()];
+    let opens = before_cursor
         .trim_end()
         .ends_with(|last| PAIRS.iter().any(|(open, _)| *open == last));
-    let deeper = if opens { indent_unit(text) } else { "" };
+    let deeper = if opens { unit } else { "" };
     format!("\n{indent}{deeper}")
 }
 
-/// The character offsets of the bracket beside the cursor and its partner. Brackets inside strings and comments are counted like any other.
-pub fn matching_bracket(text: &str, cursor: usize) -> Option<(usize, usize)> {
-    let at = byte_offset(text, cursor);
-    let before = text[..at].chars().next_back().filter(|c| is_bracket(*c));
-    let (bracket, index, start) = match before {
-        Some(bracket) => (bracket, cursor - 1, at - bracket.len_utf8()),
-        None => (
-            text[at..].chars().next().filter(|c| is_bracket(*c))?,
-            cursor,
-            at,
-        ),
-    };
-    let mut depth = 0;
-    let mut partner = |found: char, open: char, close: char| {
-        if found == open {
-            depth += 1;
-        } else if found == close {
-            depth -= 1;
+/// One level of indentation as the file already writes it: the narrowest indentation near the top, or a tab when the file uses tabs or nothing is indented.
+pub fn indent_unit(rope: &Rope) -> String {
+    let mut narrowest: Option<usize> = None;
+    for line in rope.lines().take(UNIT_SEARCH_LINES) {
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        match line.get_char(indent) {
+            Some('\t') => return "\t".to_owned(),
+            Some('\n' | '\r') | None => {}
+            Some(_) if indent > 0 => narrowest = Some(narrowest.map_or(indent, |n| n.min(indent))),
+            Some(_) => {}
         }
-        depth < 0
-    };
+    }
+    narrowest.map_or_else(|| "\t".to_owned(), |width| " ".repeat(width))
+}
+
+pub fn trim_indent(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t'])
+}
+
+/// The character offsets of the bracket beside the cursor and its partner. `is_code` says whether a position is outside comments and strings, where brackets don't pair up.
+pub fn matching_bracket(
+    rope: &Rope,
+    cursor: usize,
+    is_code: impl Fn(usize) -> bool,
+) -> Option<(usize, usize)> {
+    let bracket_at = |at: usize| rope.get_char(at).filter(|c| is_bracket(*c) && is_code(at));
+    let (index, bracket) = cursor
+        .checked_sub(1)
+        .and_then(|before| Some((before, bracket_at(before)?)))
+        .or_else(|| Some((cursor, bracket_at(cursor)?)))?;
+    let mut depth = 0usize;
     for (open, close) in PAIRS {
         if bracket == open {
-            let after = text[start + 1..].chars();
-            let distance = after.take_while(|c| !partner(*c, open, close)).count();
-            let closed = text[start + 1..].chars().nth(distance).is_some();
-            return closed.then_some((index, index + 1 + distance));
-        }
-        if bracket == close {
-            let above = text[..start].chars().rev();
-            let distance = above.take_while(|c| !partner(*c, close, open)).count();
-            return (distance < index).then(|| (index - 1 - distance, index));
+            for (offset, found) in rope.chars_at(index + 1).enumerate() {
+                let at = index + 1 + offset;
+                if found == open && is_code(at) {
+                    depth += 1;
+                } else if found == close && is_code(at) {
+                    if depth == 0 {
+                        return Some((index, at));
+                    }
+                    depth -= 1;
+                }
+            }
+        } else if bracket == close {
+            let mut before = rope.chars_at(index);
+            let mut at = index;
+            while let Some(found) = before.prev() {
+                at -= 1;
+                if found == close && is_code(at) {
+                    depth += 1;
+                } else if found == open && is_code(at) {
+                    if depth == 0 {
+                        return Some((at, index));
+                    }
+                    depth -= 1;
+                }
+            }
         }
     }
     None
@@ -53,71 +80,63 @@ fn is_bracket(c: char) -> bool {
     PAIRS.iter().any(|(open, close)| c == *open || c == *close)
 }
 
-fn byte_offset(text: &str, chars: usize) -> usize {
-    text.char_indices()
-        .nth(chars)
-        .map_or(text.len(), |(offset, _)| offset)
-}
-
-/// One level of indentation as the file already writes it: the first indented line's leading whitespace, or a tab when nothing is indented yet.
-fn indent_unit(text: &str) -> &str {
-    text.lines()
-        .map(|line| &line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
-        .find(|indent| !indent.is_empty())
-        .map_or("\t", |indent| {
-            if indent.starts_with('\t') {
-                "\t"
-            } else {
-                indent
-            }
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn pair(text: &str, cursor: usize) -> Option<(usize, usize)> {
+        matching_bracket(&Rope::from_str(text), cursor, |_| true)
+    }
+
     #[test]
-    fn newline_keeps_the_current_indentation() {
-        let text = "fn a() {\n    let é = 1;\n}\n";
-        assert_eq!(newline(text, 22), "\n    ");
-        assert_eq!(newline(text, 24), "\n");
-        assert_eq!(newline("plain", 5), "\n");
-        assert_eq!(newline("", 0), "\n");
+    fn newline_keeps_the_indentation_before_the_cursor() {
+        assert_eq!(newline("    let é = 1;", "    "), "\n    ");
+        assert_eq!(newline("  ab", "\t"), "\n  ");
+        assert_eq!(newline("", "\t"), "\n");
     }
 
     #[test]
     fn newline_goes_one_level_deeper_after_an_opening_bracket() {
-        assert_eq!(newline("if (x) {\n  a();\n}", 8), "\n  ");
-        assert_eq!(newline("\tif (x) {  \n\t\ta();\n\t}", 11), "\n\t\t");
-        assert_eq!(newline("call(", 5), "\n\t");
-        assert_eq!(newline("a = [1]", 7), "\n");
+        assert_eq!(newline("if (x) {", "  "), "\n  ");
+        assert_eq!(newline("\tif (x) {  ", "\t"), "\n\t\t");
+        assert_eq!(newline("a = [1]", "\t"), "\n");
     }
 
     #[test]
-    fn newline_only_looks_at_the_text_before_the_cursor() {
-        assert_eq!(newline("    ab {", 6), "\n    ");
-        assert_eq!(newline("    ab", 2), "\n  ");
+    fn the_indent_unit_follows_the_file() {
+        assert_eq!(indent_unit(&Rope::from_str("a {\n    c\n  b\n}")), "  ");
+        assert_eq!(indent_unit(&Rope::from_str("a {\n\tb\n}")), "\t");
+        assert_eq!(indent_unit(&Rope::from_str("a\nb\n")), "\t");
+        assert_eq!(indent_unit(&Rope::from_str("a\n   \nb\n")), "\t");
     }
 
     #[test]
     fn matching_bracket_finds_the_partner_in_either_direction() {
         let text = "a(b[c]{é})d";
-        assert_eq!(matching_bracket(text, 1), Some((1, 9)));
-        assert_eq!(matching_bracket(text, 10), Some((1, 9)));
-        assert_eq!(matching_bracket(text, 3), Some((3, 5)));
-        assert_eq!(matching_bracket(text, 6), Some((3, 5)));
-        assert_eq!(matching_bracket(text, 9), Some((6, 8)));
-        assert_eq!(matching_bracket(text, 0), None);
-        assert_eq!(matching_bracket(text, 11), None);
+        assert_eq!(pair(text, 1), Some((1, 9)));
+        assert_eq!(pair(text, 10), Some((1, 9)));
+        assert_eq!(pair(text, 3), Some((3, 5)));
+        assert_eq!(pair(text, 6), Some((3, 5)));
+        assert_eq!(pair(text, 9), Some((6, 8)));
+        assert_eq!(pair(text, 0), None);
+        assert_eq!(pair(text, 11), None);
     }
 
     #[test]
     fn unmatched_brackets_have_no_partner() {
-        assert_eq!(matching_bracket("((a)", 0), None);
-        assert_eq!(matching_bracket("((a)", 2), Some((1, 3)));
-        assert_eq!(matching_bracket("a)", 2), None);
-        assert_eq!(matching_bracket("(]", 0), None);
-        assert_eq!(matching_bracket("", 0), None);
+        assert_eq!(pair("((a)", 1), None);
+        assert_eq!(pair("((a)", 2), Some((1, 3)));
+        assert_eq!(pair("a)", 2), None);
+        assert_eq!(pair("(]", 1), None);
+        assert_eq!(pair("", 0), None);
+    }
+
+    #[test]
+    fn brackets_in_comments_and_strings_are_skipped() {
+        let text = "f(\")\", x)";
+        let rope = Rope::from_str(text);
+        let outside_string = |at: usize| !(2..5).contains(&at);
+        assert_eq!(matching_bracket(&rope, 2, outside_string), Some((1, 8)));
+        assert_eq!(matching_bracket(&rope, 4, outside_string), None);
     }
 }

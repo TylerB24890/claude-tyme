@@ -1,6 +1,11 @@
 pub mod assist;
+pub mod command;
 pub mod diagnostics;
+pub mod document;
+pub mod find;
+pub mod folds;
 pub mod format;
+pub mod grammar;
 pub mod lint;
 pub mod merge;
 pub mod open_file;

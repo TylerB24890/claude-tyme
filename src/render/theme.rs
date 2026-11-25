@@ -19,3 +19,23 @@ pub fn card_frame() -> Frame {
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(8)
 }
+
+/// The color for a syntax style named in `editor::grammar::STYLES`.
+pub fn syntax(style: &str) -> Color32 {
+    let (r, g, b) = match style {
+        "comment" => (0x5c, 0x63, 0x70),
+        "keyword" | "label" => (0xc6, 0x78, 0xdd),
+        "string" | "markup.raw" => (0x98, 0xc3, 0x79),
+        "function" | "constructor" | "markup.link" => (0x61, 0xaf, 0xef),
+        "type" | "module" => (0xe5, 0xc0, 0x7b),
+        "constant" | "number" | "attribute" => (0xd1, 0x9a, 0x66),
+        "tag" | "property" | "variable.builtin" | "markup.heading" => (0xe0, 0x6c, 0x75),
+        "operator" | "escape" => (0x56, 0xb6, 0xc2),
+        _ => (0xab, 0xb2, 0xbf),
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+pub const CODE: Color32 = Color32::from_rgb(0xab, 0xb2, 0xbf);
+pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x26, 0x29, 0x2c);
+pub const FIND_MATCH: Color32 = Color32::from_rgb(0x51, 0x4a, 0x2a);

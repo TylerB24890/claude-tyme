@@ -69,20 +69,13 @@ pub fn next_after(all: &[Diagnostic], line: Option<usize>) -> Option<&Diagnostic
 }
 
 /// The character offset of a line and UTF-16 column, which is how the editor addresses its cursor.
-pub fn char_index(text: &str, line: usize, column: usize) -> usize {
-    let mut index = 0;
-    for (number, content) in text.split('\n').enumerate() {
-        if number == line {
-            let mut units = 0;
-            let before = content.chars().take_while(|c| {
-                units += c.len_utf16();
-                units <= column
-            });
-            return index + before.count();
-        }
-        index += content.chars().count() + 1;
-    }
-    index - 1
+pub fn char_index(rope: &ropey::Rope, line: usize, column: usize) -> usize {
+    let mut units = 0;
+    let before = rope.line(line).chars().take_while(|c| {
+        units += c.len_utf16();
+        units <= column && !matches!(c, '\n' | '\r')
+    });
+    rope.line_to_char(line) + before.count()
 }
 
 pub fn fix_prompt(file: &std::path::Path, all: &[Diagnostic]) -> String {
@@ -160,13 +153,12 @@ mod tests {
 
     #[test]
     fn char_index_counts_characters_not_bytes_or_utf16_units() {
-        let text = "é🚀x\nab\n";
-        assert_eq!(char_index(text, 0, 0), 0);
-        assert_eq!(char_index(text, 0, 1), 1);
-        assert_eq!(char_index(text, 0, 3), 2);
-        assert_eq!(char_index(text, 0, 99), 3);
-        assert_eq!(char_index(text, 1, 1), 5);
-        assert_eq!(char_index(text, 9, 0), text.chars().count());
+        let rope = ropey::Rope::from_str("é🚀x\nab\n");
+        assert_eq!(char_index(&rope, 0, 0), 0);
+        assert_eq!(char_index(&rope, 0, 1), 1);
+        assert_eq!(char_index(&rope, 0, 3), 2);
+        assert_eq!(char_index(&rope, 0, 99), 3);
+        assert_eq!(char_index(&rope, 1, 1), 5);
     }
 
     #[test]

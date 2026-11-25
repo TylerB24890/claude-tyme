@@ -3,9 +3,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use super::diagnostics::Diagnostic;
+use super::command::{self, Command};
+use super::diagnostics::{self, Diagnostic};
+use super::document::{Applied, Document};
+use super::find::Find;
+use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
-use super::syntax::Highlight;
+use super::syntax::Syntax;
 
 pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
 
@@ -35,20 +39,27 @@ pub enum SaveOutcome {
 pub struct OpenFile {
     pub path: PathBuf,
     pub label: String,
-    pub text: String,
+    pub doc: Document,
+    pub syntax: Syntax,
+    pub folds: Folds,
+    pub find: Option<Find>,
+    /// Set when the cursor moved, so the editor scrolls it into view on the next frame.
+    pub reveal: bool,
+    /// Text an input method is still composing, shown at the cursor until it is committed.
+    pub composing: String,
     pub mode: ViewMode,
     pub notice: Notice,
     pub pending: Option<Backups>,
     /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
     pub preview: bool,
-    pub highlight: Highlight,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
-    /// Counts changes to the text, so a language server is only sent a new copy when there is one.
-    pub revision: u64,
+    /// When the text last changed, so work that follows typing can wait for a pause.
     pub edited: Instant,
     base: String,
+    /// The revision that matched the disk, which lets an untouched file skip comparing its text.
+    clean: u64,
     modified: Option<SystemTime>,
 }
 
@@ -75,15 +86,19 @@ impl OpenFile {
             ViewMode::Markdown
         };
         Ok(OpenFile {
-            highlight: Highlight::for_file(&path, &text),
+            doc: Document::new(&text),
+            syntax: Syntax::for_file(&path),
+            folds: Folds::default(),
+            find: None,
+            reveal: false,
+            composing: String::new(),
             diagnostics: Vec::new(),
             lint_due: true,
-            revision: 0,
             edited: Instant::now(),
+            clean: 0,
             path,
             label,
-            base: text.clone(),
-            text,
+            base: text,
             mode,
             notice: Notice::None,
             pending: None,
@@ -92,18 +107,50 @@ impl OpenFile {
         })
     }
 
-    pub fn set_text(&mut self, text: String) {
-        self.text = text;
-        self.touch();
+    /// The whole text as one string, for saving and for the tools that read it that way.
+    pub fn text(&mut self) -> &str {
+        self.doc.text()
     }
 
-    pub fn touch(&mut self) {
-        self.revision += 1;
-        self.edited = Instant::now();
+    pub fn run(&mut self, command: Command) {
+        let applied = command::run(&mut self.doc, command, &self.path);
+        self.reveal = true;
+        self.absorb(&applied);
+    }
+
+    pub fn set_text(&mut self, text: &str) {
+        let applied = self.doc.set_text(text);
+        self.absorb(&applied);
+    }
+
+    /// Everything that is tied to positions in the text follows each edit: highlighting, problems and folds.
+    fn absorb(&mut self, applied: &[Applied]) {
+        for edit in applied {
+            self.syntax.edited(edit);
+            diagnostics::shift(
+                &mut self.diagnostics,
+                edit.line,
+                edit.lines_removed,
+                edit.lines_added,
+            );
+            self.folds
+                .shift(edit.line, edit.lines_removed, edit.lines_added);
+        }
+        if !applied.is_empty() {
+            self.edited = Instant::now();
+        }
     }
 
     pub fn dirty(&self) -> bool {
-        self.text != self.base
+        self.doc.revision() != self.clean && *self.doc.rope() != self.base.as_str()
+    }
+
+    fn mark_clean(&mut self) {
+        self.base = self.doc.text().to_owned();
+        self.clean = self.doc.revision();
+        self.modified = modified_time(&self.path);
+        self.notice = Notice::None;
+        self.lint_due = true;
     }
 
     pub fn check_disk(&mut self) {
@@ -127,11 +174,8 @@ impl OpenFile {
     }
 
     pub fn overwrite(&mut self) -> io::Result<()> {
-        fs::write(&self.path, &self.text)?;
-        self.base = self.text.clone();
-        self.modified = modified_time(&self.path);
-        self.notice = Notice::None;
-        self.lint_due = true;
+        fs::write(&self.path, self.doc.text())?;
+        self.mark_clean();
         Ok(())
     }
 
@@ -148,14 +192,11 @@ impl OpenFile {
             }
             Err(err) => return Err(err),
         }
-        match merge::three_way(scratch, stem, &self.text, &self.base, &self.path)? {
+        match merge::three_way(scratch, stem, self.doc.text(), &self.base, &self.path)? {
             Merge::Clean(merged) => {
                 fs::write(&self.path, &merged)?;
-                self.set_text(merged.clone());
-                self.base = merged;
-                self.modified = modified_time(&self.path);
-                self.notice = Notice::None;
-                self.lint_due = true;
+                self.set_text(&merged);
+                self.mark_clean();
                 Ok(SaveOutcome::Merged)
             }
             Merge::Conflict(backups) => {
@@ -167,11 +208,8 @@ impl OpenFile {
 
     pub(crate) fn reload(&mut self) -> io::Result<()> {
         let text = fs::read_to_string(&self.path)?;
-        self.base = text.clone();
-        self.set_text(text);
-        self.modified = modified_time(&self.path);
-        self.notice = Notice::None;
-        self.lint_due = true;
+        self.set_text(&text);
+        self.mark_clean();
         Ok(())
     }
 }
@@ -306,7 +344,7 @@ mod tests {
         }
         let mut files = OpenFiles::default();
         files.open(dir.join("a.md"), "a.md".into(), true).unwrap();
-        files.files[0].text.push('!');
+        files.files[0].set_text("edited");
         files.open(dir.join("b.md"), "b.md".into(), true).unwrap();
         files.open(dir.join("b.md"), "b.md".into(), false).unwrap();
         files.open(dir.join("c.md"), "c.md".into(), true).unwrap();
@@ -343,7 +381,7 @@ mod tests {
     fn has_unsaved_when_any_file_is_dirty() {
         let mut files = open_files("open-files-unsaved", &["a.md", "b.md"]);
         assert!(!files.has_unsaved());
-        files.files[1].text.push('!');
+        files.files[1].set_text("edited");
         assert!(files.has_unsaved());
     }
 
@@ -352,8 +390,8 @@ mod tests {
         let dir = fixture("open-file-open");
         let path = dir.join("a.md");
         fs::write(&path, "# Hi\r\nno final newline").unwrap();
-        let file = OpenFile::open(path, "a.md".into()).unwrap();
-        assert_eq!(file.text, "# Hi\r\nno final newline");
+        let mut file = OpenFile::open(path, "a.md".into()).unwrap();
+        assert_eq!(file.text(), "# Hi\r\nno final newline");
         assert_eq!(file.mode, ViewMode::Preview);
         assert!(!file.dirty());
     }
@@ -410,7 +448,7 @@ mod tests {
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "new\r\nline".into();
+        file.set_text("new\r\nline");
         file.overwrite().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new\r\nline");
         assert!(!file.dirty());
@@ -425,7 +463,7 @@ mod tests {
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
         file.check_disk();
-        assert_eq!(file.text, "claude");
+        assert_eq!(file.text(), "claude");
         assert_eq!(file.notice, Notice::None);
         assert!(!file.dirty());
     }
@@ -436,11 +474,11 @@ mod tests {
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "mine".into();
+        file.set_text("mine");
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
         file.check_disk();
-        assert_eq!(file.text, "mine");
+        assert_eq!(file.text(), "mine");
         assert_eq!(file.notice, Notice::ChangedOnDisk);
     }
 
@@ -453,7 +491,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         file.check_disk();
         assert_eq!(file.notice, Notice::Deleted);
-        assert_eq!(file.text, "old");
+        assert_eq!(file.text(), "old");
     }
 
     #[test]
@@ -479,7 +517,7 @@ mod tests {
         bump_mtime(&path);
         file.check_disk();
         assert_eq!(file.notice, Notice::Merging);
-        assert_eq!(file.text, "old");
+        assert_eq!(file.text(), "old");
     }
 
     #[test]
@@ -488,7 +526,7 @@ mod tests {
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "mine".into();
+        file.set_text("mine");
         file.notice = Notice::Conflict;
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
@@ -502,7 +540,7 @@ mod tests {
         let path = dir.join("a.md");
         fs::write(&path, "a").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "b".into();
+        file.set_text("b");
         assert_eq!(file.save(&dir, "s1").unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read_to_string(&path).unwrap(), "b");
     }
@@ -514,7 +552,7 @@ mod tests {
         fs::write(&path, "a\nb\nc\n").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
         let recorded = fs::metadata(&path).unwrap().modified().unwrap();
-        file.text = "A\nb\nc\n".into();
+        file.set_text("A\nb\nc\n");
         fs::write(&path, "a\nb\nC\n").unwrap();
         fs::File::options()
             .write(true)
@@ -524,7 +562,7 @@ mod tests {
             .unwrap();
         assert_eq!(file.save(&dir, "s2").unwrap(), SaveOutcome::Merged);
         assert_eq!(fs::read_to_string(&path).unwrap(), "A\nb\nC\n");
-        assert_eq!(file.text, "A\nb\nC\n");
+        assert_eq!(file.text(), "A\nb\nC\n");
         assert!(!file.dirty());
     }
 
@@ -534,7 +572,7 @@ mod tests {
         let path = dir.join("a.md");
         fs::write(&path, "a\n").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "mine\n".into();
+        file.set_text("mine\n");
         fs::write(&path, "theirs\n").unwrap();
         assert!(matches!(
             file.save(&dir, "s3").unwrap(),
@@ -551,7 +589,7 @@ mod tests {
         fs::write(&path, "a").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
         fs::remove_file(&path).unwrap();
-        file.text = "x".into();
+        file.set_text("x");
         assert_eq!(file.save(&dir, "s4").unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read_to_string(&path).unwrap(), "x");
     }

@@ -54,7 +54,8 @@ struct ClaudeMerge {
 
 struct Format {
     path: PathBuf,
-    before: String,
+    /// The revision that was sent to the formatter. Its result only applies while the text is still that one.
+    revision: u64,
     formatted: Receiver<Result<String, String>>,
 }
 
@@ -489,7 +490,7 @@ impl Tab {
             let Some(linter) = Linter::find(&file.path, self.tool_path.as_deref()) else {
                 continue;
             };
-            let (ctx, text) = (ctx.clone(), file.text.clone());
+            let (ctx, text) = (ctx.clone(), file.text().to_owned());
             self.lints.push(Lint {
                 path: file.path.clone(),
                 source: linter.source,
@@ -524,10 +525,10 @@ impl Tab {
             self.save(self.files.shown);
             return;
         };
-        let (ctx, text) = (ctx.clone(), file.text.clone());
+        let (ctx, text) = (ctx.clone(), file.text().to_owned());
         self.formats.push(Format {
             path: file.path.clone(),
-            before: file.text.clone(),
+            revision: file.doc.revision(),
             formatted: in_background(move || {
                 let formatted = formatter.run(&text);
                 ctx.request_repaint();
@@ -563,8 +564,8 @@ impl Tab {
             };
             let file = &mut self.files.files[index];
             let failed = match formatted {
-                Ok(formatted) if file.text == format.before => {
-                    file.set_text(formatted);
+                Ok(formatted) if file.doc.revision() == format.revision => {
+                    file.set_text(&formatted);
                     None
                 }
                 Ok(_) => None,
@@ -866,12 +867,12 @@ fn merging_file<'a>(files: &'a mut [OpenFile], path: &Path) -> Option<&'a mut Op
 }
 
 fn merge_prompt_for(file: &mut OpenFile) -> Option<String> {
-    let backups = file.pending.as_ref()?;
-    if let Err(err) = std::fs::write(&backups.mine, &file.text) {
+    let backups = file.pending.clone()?;
+    if let Err(err) = std::fs::write(&backups.mine, file.text()) {
         file.notice = save_failed(&err);
         return None;
     }
-    Some(merge_prompt(&file.path, backups))
+    Some(merge_prompt(&file.path, &backups))
 }
 
 fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
@@ -1003,7 +1004,7 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, "one\n").unwrap();
         let mut file = OpenFile::open(path.clone(), name.into()).unwrap();
-        file.text = "mine\n".into();
+        file.set_text("mine\n");
         std::fs::write(&path, "theirs\n").unwrap();
         file
     }
@@ -1038,7 +1039,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "one\n").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
-        file.text = "mine\n".into();
+        file.set_text("mine\n");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         save_file(&mut file, &dir, "merge-1");
         assert!(file.pending.is_none());
@@ -1052,7 +1053,7 @@ mod tests {
         let dir = fixture("merge-prompt");
         let mut file = conflicted_file(&dir, "a.md");
         save_file(&mut file, &dir, "merge-1");
-        file.text = "mine, then more\n".into();
+        file.set_text("mine, then more\n");
         assert!(merge_prompt_for(&mut file).is_some());
         let mine = file.pending.unwrap().mine;
         assert_eq!(std::fs::read_to_string(mine).unwrap(), "mine, then more\n");

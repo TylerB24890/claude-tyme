@@ -1,17 +1,15 @@
-use eframe::egui::epaint::text::PlacedRow;
-use eframe::egui::text::{CCursor, CCursorRange};
-use eframe::egui::text_edit::TextEditOutput;
 use eframe::egui::{
-    self, Align, Align2, Button, EventFilter, FontId, Label, Layout, Margin, RichText, ScrollArea,
-    Sense, Stroke, TextEdit,
+    self, Align, Button, EventFilter, FontId, Key, Label, Layout, RichText, ScrollArea, Sense,
+    TextEdit,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
-use crate::editor::assist;
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
+use crate::editor::document::Selection;
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
-use crate::render::theme::{ERROR, STATUS_COLOR, TEXT, WARNING};
+use crate::render::editor_view::{self, find_field_id, step_find};
+use crate::render::theme::{ERROR, STATUS_COLOR, WARNING};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
     tab: true,
@@ -19,7 +17,6 @@ const HOLD_FOCUS: EventFilter = EventFilter {
     vertical_arrows: true,
     escape: true,
 };
-const GUTTER_GAP: f32 = 12.0;
 
 pub enum PaneAction {
     None,
@@ -58,21 +55,24 @@ pub fn show(
     ui.separator();
     let action = notice_bar(ui, &file.notice);
     let mut fix = false;
+    let mut finding = false;
     let response = match file.mode {
         ViewMode::Preview => {
             let rect = ui.available_rect_before_wrap();
             ScrollArea::vertical()
                 .id_salt((id, "preview"))
                 .show(ui, |ui| {
-                    CommonMarkViewer::new().show(ui, cache, &file.text);
+                    CommonMarkViewer::new().show(ui, cache, file.text());
                 });
             ui.interact(rect, id, Sense::focusable_noninteractive())
         }
         ViewMode::Markdown => {
+            finding = find_bar(ui, id, file);
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                fix = problems_strip(ui, id, &file.diagnostics);
+                fix = problems_strip(ui, file);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    editor(ui, id, file, font)
+                    let editable = file.notice != Notice::Merging;
+                    editor_view::show(ui, id, file, font, editable)
                 })
                 .inner
             })
@@ -83,7 +83,7 @@ pub fn show(
         response.surrender_focus();
     } else if response.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(id, HOLD_FOCUS));
-    } else {
+    } else if !finding {
         response.request_focus();
     }
     if close {
@@ -95,149 +95,99 @@ pub fn show(
     }
 }
 
-fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) -> egui::Response {
-    let editable = file.notice != Notice::Merging;
-    let highlight = &mut file.highlight;
-    let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-        let job = highlight.layout(buffer.as_str(), font.clone(), wrap_width);
-        if highlight.pending() {
-            ui.ctx().request_repaint();
-        }
-        ui.fonts_mut(|f| f.layout_job(job))
+/// Returns true while the find field has the keyboard, so the pane doesn't hand focus back to the editor.
+fn find_bar(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile) -> bool {
+    let Some(find) = &mut file.find else {
+        return false;
     };
-    let lines = file.text.matches('\n').count() + 1;
-    let digit = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-    let gutter_width = lines.to_string().len() as f32 * digit + GUTTER_GAP;
-    let jump: Option<(usize, usize)> = ui.data_mut(|data| data.remove_temp(jump_id(id)));
-    let jump =
-        jump.map(|(line, column)| CCursor::new(diagnostics::char_index(&file.text, line, column)));
-    if let Some(cursor) = jump {
-        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
-        TextEdit::store_state(ui.ctx(), id, state);
-    }
-    if editable && ui.memory(|memory| memory.has_focus(id)) {
-        indent_new_lines(ui, id, &file.text);
-    }
-    let revision = file.revision;
-    let response = ScrollArea::vertical()
-        .id_salt((id, "markdown"))
-        .show(ui, |ui| {
-            let output = TextEdit::multiline(&mut file.text)
-                .id(id)
-                .interactive(editable)
-                .font(font.clone())
-                .layouter(&mut layouter)
-                .event_filter(HOLD_FOCUS)
-                .margin(Margin {
-                    left: gutter_width as i8,
-                    ..Margin::symmetric(4, 2)
+    let field_id = find_field_id(id);
+    let mut close = false;
+    let mut step = None;
+    let mut retyped = false;
+    let focused = ui
+        .horizontal(|ui| {
+            ui.label("Find");
+            let field = ui.add(
+                TextEdit::singleline(&mut find.query)
+                    .id(field_id)
+                    .desired_width(220.0),
+            );
+            let wanted = ui.data_mut(|data| data.remove_temp::<()>(field_id));
+            if wanted.is_some() {
+                field.request_focus();
+            }
+            if field.changed() {
+                retyped = true;
+                step = Some(true);
+            }
+            let (enter, shift, escape) = ui.input(|input| {
+                (
+                    input.key_pressed(Key::Enter),
+                    input.modifiers.shift,
+                    input.key_pressed(Key::Escape),
+                )
+            });
+            if field.lost_focus() && enter {
+                step = Some(!shift);
+                field.request_focus();
+            }
+            let again = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Key {
+                        key: Key::G,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command => Some(!modifiers.shift),
+                    _ => None,
                 })
-                .desired_width(f32::INFINITY)
-                .show(ui);
-            if let Some(cursor) = jump {
-                let rect = output.galley.pos_from_cursor(cursor);
-                ui.scroll_to_rect(
-                    rect.translate(output.galley_pos.to_vec2()),
-                    Some(Align::Center),
-                );
+            });
+            if field.has_focus() {
+                step = again.or(step);
             }
-            bracket_marks(ui, id, &output, revision, digit);
-            if let Some(line) = gutter(ui, id, &output, font.clone(), &file.diagnostics) {
-                ui.data_mut(|data| data.insert_temp(cursor_line_id(id), line));
+            close = field.lost_focus() && escape;
+            let count = find.matches().len();
+            let matches = if count == 1 { "match" } else { "matches" };
+            ui.colored_label(STATUS_COLOR, format!("{count} {matches}"));
+            if ui.small_button("‹").clicked() {
+                step = Some(false);
             }
-            output.response.response
+            if ui.small_button("›").clicked() {
+                step = Some(true);
+            }
+            close |= ui.small_button("×").clicked();
+            field.has_focus()
         })
         .inner;
-    if response.changed() {
-        file.touch();
-        ui.ctx().request_repaint();
-    }
-    if let Some(edit) = file.highlight.take_edit() {
-        diagnostics::shift(&mut file.diagnostics, edit.at, edit.removed, edit.added);
-    }
-    response
-}
-
-/// Turns a plain Enter into text the editor inserts, since the editor's own Enter adds a bare newline.
-fn indent_new_lines(ui: &egui::Ui, id: egui::Id, text: &str) {
-    let cursor = TextEdit::load_state(ui.ctx(), id)
-        .and_then(|state| state.cursor.char_range())
-        .map(|range| range.as_sorted_char_range().start.0);
-    let Some(cursor) = cursor else {
-        return;
-    };
-    ui.input_mut(|input| {
-        for event in &mut input.events {
-            let enter = matches!(
-                event,
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.is_none()
-            );
-            if enter {
-                *event = egui::Event::Text(assist::newline(text, cursor));
-            }
+    ui.separator();
+    if let Some(forward) = step {
+        if retyped {
+            let start = file.doc.primary().range().start;
+            file.doc.set_selections(vec![Selection::caret(start)]);
         }
-    });
-}
-
-/// Outlines the bracket beside the cursor and its partner. The search is redone only when the text or the cursor changes.
-fn bracket_marks(ui: &egui::Ui, id: egui::Id, output: &TextEditOutput, revision: u64, width: f32) {
-    let Some(range) = output.cursor_range.filter(CCursorRange::is_empty) else {
-        return;
-    };
-    let cursor = range.primary.index.0;
-    let cache = id.with("brackets");
-    type Found = (u64, usize, Option<(usize, usize)>);
-    let known: Option<Found> = ui.data(|data| data.get_temp(cache));
-    let pair = match known {
-        Some((at_revision, at_cursor, pair)) if (at_revision, at_cursor) == (revision, cursor) => {
-            pair
-        }
-        _ => {
-            let pair = assist::matching_bracket(output.galley.text(), cursor);
-            ui.data_mut(|data| data.insert_temp(cache, (revision, cursor, pair)));
-            pair
-        }
-    };
-    let Some((open, close)) = pair else {
-        return;
-    };
-    for index in [open, close] {
-        let corner = output.galley.pos_from_cursor(CCursor::new(index));
-        let rect = egui::Rect::from_min_size(corner.min, egui::vec2(width, corner.height()));
-        ui.painter().rect_stroke(
-            rect.translate(output.galley_pos.to_vec2()),
-            2,
-            Stroke::new(1.0, STATUS_COLOR),
-            egui::StrokeKind::Inside,
-        );
+        step_find(file, forward);
     }
-}
-
-fn jump_id(id: egui::Id) -> egui::Id {
-    id.with("jump")
-}
-
-fn cursor_line_id(id: egui::Id) -> egui::Id {
-    id.with("cursor-line")
-}
-
-/// Shows the problem on the cursor's line, which the editor recorded last frame. Returns true when the fix button was clicked.
-fn problems_strip(ui: &mut egui::Ui, id: egui::Id, all: &[Diagnostic]) -> bool {
-    if all.is_empty() {
+    if close {
+        file.find = None;
         return false;
     }
-    let cursor_line: Option<usize> = ui.data(|data| data.get_temp(cursor_line_id(id)));
+    focused
+}
+
+/// Shows the problem on the cursor's line. Returns true when the fix button was clicked.
+fn problems_strip(ui: &mut egui::Ui, file: &mut OpenFile) -> bool {
+    if file.diagnostics.is_empty() {
+        return false;
+    }
+    let all: &[Diagnostic] = &file.diagnostics;
+    let rope = file.doc.rope();
+    let cursor_line = rope.char_to_line(file.doc.primary().head);
     let count = |severity| {
         all.iter()
             .filter(|diagnostic| diagnostic.severity == severity)
             .count()
     };
+    let mut jump = None;
     let fix = ui
         .horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -248,22 +198,22 @@ fn problems_strip(ui: &mut egui::Ui, id: egui::Id, all: &[Diagnostic]) -> bool {
                     )
                     .clicked();
                 if ui.button("Next").clicked()
-                    && let Some(next) = diagnostics::next_after(all, cursor_line)
+                    && let Some(next) = diagnostics::next_after(all, Some(cursor_line))
                 {
+                    let line = next.line.min(rope.len_lines() - 1);
                     let column = next.columns.as_ref().map_or(0, |columns| columns.start);
-                    ui.data_mut(|data| data.insert_temp(jump_id(id), (next.line, column)));
-                    ui.ctx().request_repaint();
+                    jump = Some(diagnostics::char_index(rope, line, column));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    for (severity, color) in [(Severity::Error, ERROR), (Severity::Warning, WARNING)]
+                    for (severity, color) in
+                        [(Severity::Error, ERROR), (Severity::Warning, WARNING)]
                     {
                         let count = count(severity);
                         if count > 0 {
                             ui.colored_label(color, format!("● {count}"));
                         }
                     }
-                    let here = cursor_line.and_then(|line| diagnostics::on_line(all, line).first());
-                    if let Some(diagnostic) = here {
+                    if let Some(diagnostic) = diagnostics::on_line(all, cursor_line).first() {
                         let text = format!("{} [{}]", diagnostic.message, diagnostic.source);
                         ui.add(Label::new(RichText::new(text).color(STATUS_COLOR)).truncate());
                     }
@@ -274,94 +224,11 @@ fn problems_strip(ui: &mut egui::Ui, id: egui::Id, all: &[Diagnostic]) -> bool {
         })
         .inner;
     ui.separator();
+    if let Some(at) = jump {
+        file.doc.set_selections(vec![Selection::caret(at)]);
+        file.reveal = true;
+    }
     fix
-}
-
-/// Returns the cursor's line, counted from zero.
-fn gutter(
-    ui: &egui::Ui,
-    id: egui::Id,
-    output: &TextEditOutput,
-    font: FontId,
-    all: &[Diagnostic],
-) -> Option<usize> {
-    let rows = &output.galley.rows;
-    let line_of = |row: usize| {
-        let above = rows[..row].iter().filter(|row| row.ends_with_newline);
-        above.count()
-    };
-    let current = output
-        .cursor_range
-        .map(|range| line_of(output.galley.layout_from_cursor(range.primary).row));
-    let visible = ui.clip_rect().y_range();
-    let left = output.response.response.rect.left();
-    let (mut line, mut start) = (0, 0);
-    while start < rows.len() {
-        let wrapped = rows[start..].iter().position(|row| row.ends_with_newline);
-        let end = wrapped.map_or(rows.len(), |last| start + last + 1);
-        let top = output.galley_pos.y + rows[start].pos.y;
-        let bottom = output.galley_pos.y + rows[end - 1].pos.y + rows[end - 1].size.y;
-        if visible.intersects((top..=bottom).into()) {
-            let found = diagnostics::on_line(all, line);
-            let color = match diagnostics::worst(found) {
-                Some(severity) => severity_color(severity),
-                None if current == Some(line) => TEXT,
-                None => STATUS_COLOR,
-            };
-            let number = egui::pos2(output.galley_pos.x - GUTTER_GAP, top);
-            ui.painter()
-                .text(number, Align2::RIGHT_TOP, line + 1, font.clone(), color);
-            for diagnostic in found {
-                underline(ui, output, &rows[start..end], diagnostic);
-            }
-            if !found.is_empty() {
-                let cell = egui::Rect::from_min_max(
-                    egui::pos2(left, top),
-                    egui::pos2(output.galley_pos.x, top + rows[start].size.y),
-                );
-                let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
-                ui.interact(cell, id.with(("problems", line)), Sense::hover())
-                    .on_hover_text(messages.join("\n"));
-            }
-        }
-        line += 1;
-        start = end;
-    }
-    current
-}
-
-fn underline(ui: &egui::Ui, output: &TextEditOutput, rows: &[PlacedRow], diagnostic: &Diagnostic) {
-    let stroke = Stroke::new(1.0, severity_color(diagnostic.severity));
-    let mut unit = 0;
-    for row in rows {
-        let mut span: Option<(f32, f32)> = None;
-        let mut leading = true;
-        for glyph in &row.glyphs {
-            leading &= glyph.chr.is_whitespace();
-            let marked = match &diagnostic.columns {
-                Some(columns) => columns.contains(&unit),
-                None => !leading,
-            };
-            unit += glyph.chr.len_utf16();
-            if marked {
-                let right = glyph.pos.x + glyph.advance_width;
-                span = Some((span.map_or(glyph.pos.x, |(left, _)| left), right));
-            }
-        }
-        if let Some((left, right)) = span {
-            let origin = output.galley_pos + row.pos.to_vec2();
-            let y = origin.y + row.size.y - 1.0;
-            ui.painter()
-                .hline(origin.x + left..=origin.x + right, y, stroke);
-        }
-    }
-}
-
-fn severity_color(severity: Severity) -> egui::Color32 {
-    match severity {
-        Severity::Error => ERROR,
-        Severity::Warning => WARNING,
-    }
 }
 
 fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
@@ -403,13 +270,9 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
 mod tests {
     use super::*;
     use crate::test_support::fixture;
-    use eframe::egui::{Context, Pos2, RawInput, Rect};
+    use eframe::egui::{Context, Modifiers, Pos2, RawInput, Rect};
 
-    fn frame(ctx: &Context, file: &mut OpenFile) {
-        frame_with(ctx, file, Vec::new());
-    }
-
-    fn frame_with(ctx: &Context, file: &mut OpenFile, events: Vec<egui::Event>) {
+    fn frame(ctx: &Context, file: &mut OpenFile, events: Vec<egui::Event>) {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 300.0))),
             focused: true,
@@ -424,12 +287,42 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    fn press(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn open(name: &str, text: &str) -> OpenFile {
+        let dir = fixture(&format!("file-pane-{name}"));
+        let path = dir.join("a.js");
+        std::fs::write(&path, text).unwrap();
+        OpenFile::open(path, "a.js".into()).unwrap()
+    }
+
     #[test]
-    fn the_editor_draws_problems_and_jumps_to_them() {
-        let dir = fixture("file-pane-problems");
-        let path = dir.join("a.ts");
-        std::fs::write(&path, "const a = 1\n".repeat(200)).unwrap();
-        let mut file = OpenFile::open(path, "a.ts".into()).unwrap();
+    fn typing_and_keys_edit_the_file() {
+        let mut file = open("typing", "if (x) {\n\ta();\n}");
+        let ctx = Context::default();
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        file.doc.set_selections(vec![Selection::caret(8)]);
+        frame(&ctx, &mut file, vec![press(Key::Enter, Modifiers::NONE)]);
+        frame(&ctx, &mut file, vec![egui::Event::Text("b();".into())]);
+        assert_eq!(file.text(), "if (x) {\n\tb();\n\ta();\n}");
+        frame(&ctx, &mut file, vec![press(Key::Z, Modifiers::COMMAND)]);
+        frame(&ctx, &mut file, vec![press(Key::Z, Modifiers::COMMAND)]);
+        assert_eq!(file.text(), "if (x) {\n\ta();\n}");
+        assert!(!file.dirty());
+    }
+
+    #[test]
+    fn problems_are_drawn_and_next_jumps_to_them() {
+        let mut file = open("problems", &"const a = 1\n".repeat(200));
         for (line, columns) in [
             (0, None),
             (150, Some(6..7)),
@@ -445,39 +338,30 @@ mod tests {
             });
         }
         let ctx = Context::default();
-        frame(&ctx, &mut file);
-        let id = egui::Id::unique(("file-pane", 1u64, &file.path));
-        ctx.data_mut(|data| data.insert_temp(jump_id(id), (150usize, 6usize)));
-        frame(&ctx, &mut file);
-        frame(&ctx, &mut file);
-        let line: Option<usize> = ctx.data(|data| data.get_temp(cursor_line_id(id)));
-        assert_eq!(line, Some(150));
+        frame(&ctx, &mut file, Vec::new());
+        file.doc
+            .set_selections(vec![Selection::caret(12 * 150 + 6)]);
+        file.reveal = true;
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        assert!(!file.reveal);
     }
 
     #[test]
-    fn enter_keeps_the_indentation_and_brackets_are_matched() {
-        let dir = fixture("file-pane-indent");
-        let path = dir.join("a.js");
-        std::fs::write(&path, "if (x) {\n\ta();\n}").unwrap();
-        let mut file = OpenFile::open(path, "a.js".into()).unwrap();
+    fn find_selects_matches_in_turn() {
+        let mut file = open("find", "foo bar\nfoo baz\n");
         let ctx = Context::default();
-        let id = egui::Id::unique(("file-pane", 1u64, &file.path));
-        frame(&ctx, &mut file);
-        ctx.data_mut(|data| data.insert_temp(jump_id(id), (0usize, 8usize)));
-        frame(&ctx, &mut file);
-        frame(&ctx, &mut file);
-        type Found = (u64, usize, Option<(usize, usize)>);
-        let found: Option<Found> = ctx.data(|data| data.get_temp(id.with("brackets")));
-        assert_eq!(found.unwrap().2, Some((7, 15)));
-        let enter = egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame_with(&ctx, &mut file, vec![enter]);
-        assert_eq!(file.text, "if (x) {\n\t\n\ta();\n}");
-        assert_eq!(file.revision, 1);
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, vec![press(Key::F, Modifiers::COMMAND)]);
+        frame(&ctx, &mut file, Vec::new());
+        file.find.as_mut().unwrap().query = "foo".into();
+        frame(&ctx, &mut file, vec![press(Key::G, Modifiers::COMMAND)]);
+        assert_eq!(file.doc.primary().range(), 0..3);
+        frame(&ctx, &mut file, vec![press(Key::G, Modifiers::COMMAND)]);
+        assert_eq!(file.doc.primary().range(), 8..11);
+        let back = Modifiers::COMMAND | Modifiers::SHIFT;
+        frame(&ctx, &mut file, vec![press(Key::G, back)]);
+        assert_eq!(file.doc.primary().range(), 0..3);
     }
 }
