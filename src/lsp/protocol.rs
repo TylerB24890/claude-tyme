@@ -162,10 +162,16 @@ pub fn completions(response: &Value) -> Vec<Completion> {
             let label = text(item, "/label")?;
             let insert = text(item, "/textEdit/newText").or(text(item, "/insertText"));
             let detail = text(item, "/detail").or(text(item, "/labelDetails/description"));
+            let snippet = item.get("insertTextFormat").and_then(Value::as_u64) == Some(2);
+            let insert = insert.unwrap_or(label);
             let completion = Completion {
                 label: label.to_owned(),
                 detail: detail.unwrap_or_default().to_owned(),
-                insert: insert.unwrap_or(label).to_owned(),
+                insert: if snippet {
+                    plain(insert)
+                } else {
+                    insert.to_owned()
+                },
             };
             Some((text(item, "/sortText").unwrap_or(label), completion))
         })
@@ -175,6 +181,33 @@ pub fn completions(response: &Value) -> Vec<Completion> {
         .into_iter()
         .map(|(_, completion)| completion)
         .collect()
+}
+
+/// Turns snippet text into what it would insert with every placeholder left at its default: `greet(${1:\\$name})$0` becomes `greet($name)`. Some servers send snippets even when told the editor doesn't take them.
+fn plain(snippet: &str) -> String {
+    let mut text = String::with_capacity(snippet.len());
+    let mut chars = snippet.chars().peekable();
+    let mut open = 0;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => text.extend(chars.next()),
+            '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+            }
+            '$' if chars.peek() == Some(&'{') => {
+                chars.next();
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+                if chars.next_if_eq(&':').is_some() {
+                    open += 1;
+                } else {
+                    while chars.next().is_some_and(|c| c != '}') {}
+                }
+            }
+            '}' if open > 0 => open -= 1,
+            _ => text.push(c),
+        }
+    }
+    text
 }
 
 /// Reads a hover answer as plain text. Servers send a string, a marked-up value, or a list of either.
@@ -192,7 +225,7 @@ pub fn hover_text(response: &Value) -> Option<String> {
     let shown = text(response.pointer("/result/contents")?)?;
     let shown: Vec<&str> = shown
         .lines()
-        .filter(|line| !line.trim_start().starts_with("```"))
+        .filter(|line| !line.trim_start().starts_with("```") && line.trim() != "<?php")
         .collect();
     let shown = shown.join("\n").trim().to_owned();
     (!shown.is_empty()).then_some(shown)
@@ -227,10 +260,12 @@ pub fn locations(response: &Value) -> Vec<Location> {
         .collect()
 }
 
-/// The server stalls until each of its own requests is answered. None of them need a real answer from this client.
+/// A server can stall until each of its own requests is answered, and none of them need a real answer from this client. The exception is a question meant for the person at the keyboard: answering it for them can make a server act, such as writing a config file into the project, so it is left unanswered.
 pub fn reply(request: &Value) -> Option<Value> {
     let id = request.get("id")?;
-    request.get("method")?;
+    if request.get("method")?.as_str()? == "window/showMessageRequest" {
+        return None;
+    }
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": null }))
 }
 
@@ -325,6 +360,8 @@ mod tests {
         );
         assert!(reply(&notification("window/logMessage", json!({}))).is_none());
         assert!(reply(&json!({ "id": 3, "result": {} })).is_none());
+        let question = json!({ "id": 9, "method": "window/showMessageRequest", "params": {} });
+        assert!(reply(&question).is_none());
     }
 
     #[test]
@@ -376,6 +413,19 @@ mod tests {
         );
         assert_eq!(found[1].insert, "beta_edit");
         assert_eq!(found[2].insert, "zeta");
+        let snippets = json!({ "id": 4, "result": [
+            { "label": "greet($name)", "insertText": "greet(${1:\\$name})$0", "insertTextFormat": 2 },
+            { "label": "each", "insertText": "foreach (${1} as ${2:\\$item}) {$0}", "insertTextFormat": 2 },
+            { "label": "price", "insertText": "$price", "insertTextFormat": 1 }
+        ] });
+        let inserts: Vec<String> = completions(&snippets)
+            .into_iter()
+            .map(|i| i.insert)
+            .collect();
+        assert_eq!(
+            inserts,
+            ["foreach ( as $item) {}", "greet($name)", "$price"]
+        );
         let bare = json!({ "id": 4, "result": [{ "label": "x" }] });
         assert_eq!(completions(&bare).len(), 1);
         assert!(completions(&json!({ "id": 4, "result": null })).is_empty());
@@ -388,6 +438,8 @@ mod tests {
         assert_eq!(hover_text(&marked).unwrap(), "const a: number\nA number.");
         let parts = json!({ "result": { "contents": ["plain", { "language": "php", "value": "function a()" }] } });
         assert_eq!(hover_text(&parts).unwrap(), "plain\n\nfunction a()");
+        let php = json!({ "result": { "contents": { "kind": "markdown", "value": "```php\n<?php\nfunction a(): int;\n```" } } });
+        assert_eq!(hover_text(&php).unwrap(), "function a(): int;");
         assert_eq!(hover_text(&json!({ "result": null })), None);
         assert_eq!(hover_text(&json!({ "result": { "contents": "" } })), None);
     }

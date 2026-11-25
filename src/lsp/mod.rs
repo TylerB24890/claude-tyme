@@ -291,10 +291,15 @@ impl Running {
     }
 
     fn read(&mut self, message: &Value, source: &'static str) -> Option<(PathBuf, News)> {
-        let Some(id) = message.get("id").and_then(Value::as_u64) else {
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
+            if method == "workspace/diagnostic/refresh" {
+                self.ask_for_problems();
+                return None;
+            }
             let (path, found) = protocol::published(message, source)?;
             return Some((path, News::Problems(found)));
-        };
+        }
+        let id = message.get("id").and_then(Value::as_u64)?;
         Some(match self.asked.remove(&id)? {
             Asked::Problems(path) => {
                 let found = protocol::diagnostics(message, source)?;
@@ -372,6 +377,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
         if ($method eq 'initialize') {
             say_json('{"jsonrpc":"2.0","id":"ts1","method":"client/registerCapability","params":{}}');
             say_json('{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///p/pushed.ts","diagnostics":[]}}');
+            say_json('{"jsonrpc":"2.0","id":"r1","method":"workspace/diagnostic/refresh"}');
         }
     }
 }
@@ -462,6 +468,8 @@ while (sysread(STDIN, my $chunk, 65536)) {
         })
         .collect();
         assert!(order[..4].is_sorted() && order[5..].is_sorted());
+        assert!(sent.contains(r#"{"id":"r1","jsonrpc":"2.0","result":null}"#));
+        assert!(sent.matches("textDocument/diagnostic").count() >= 2);
         assert!(!sent.contains("notes.txt"));
     }
 

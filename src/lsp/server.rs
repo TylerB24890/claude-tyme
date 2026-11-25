@@ -103,7 +103,7 @@ impl Server {
         self.next_id - 1
     }
 
-    /// Returns the server's notifications and its answers, and false once it has exited.
+    /// Returns everything the server sent, and false once it has exited. Its own requests are answered here and still passed on, since some of them are also news.
     pub fn poll(&mut self) -> (Vec<Value>, bool) {
         let mut messages = Vec::new();
         loop {
@@ -124,9 +124,10 @@ impl Server {
                 for queued in std::mem::take(&mut self.queued) {
                     self.write(&queued);
                 }
-            } else if let Some(reply) = reply(&message) {
-                self.write(&reply);
             } else {
+                if let Some(reply) = reply(&message) {
+                    self.write(&reply);
+                }
                 messages.push(message);
             }
         }
