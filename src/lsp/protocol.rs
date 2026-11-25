@@ -175,17 +175,44 @@ pub fn formatting_request(id: u64, path: &Path, indent: &str) -> Value {
     )
 }
 
-/// Asks what can be done about a stretch of text: fixes for its problems and rewrites the server offers there.
-pub fn code_action_request(id: u64, path: &Path, start: Position, end: Position) -> Value {
+/// Asks what can be done about a stretch of text: fixes for its problems and rewrites the server offers there. Servers only offer a fix for a problem that is sent along, so the ones they reported on those lines go with the request, exactly as they were received.
+pub fn code_action_request(
+    id: u64,
+    path: &Path,
+    start: Position,
+    end: Position,
+    reported: &[Value],
+) -> Value {
+    let line = |problem: &Value, edge: &str| {
+        let line = problem.pointer(&format!("/range/{edge}/line"));
+        line.and_then(Value::as_u64).map(|line| line as usize)
+    };
+    let touching: Vec<&Value> = reported
+        .iter()
+        .filter(|problem| {
+            line(problem, "start").is_some_and(|first| first <= end.0)
+                && line(problem, "end").is_some_and(|last| last >= start.0)
+        })
+        .collect();
     request(
         id,
         "textDocument/codeAction",
         json!({
             "textDocument": { "uri": file_uri(path) },
             "range": { "start": position(start), "end": position(end) },
-            "context": { "diagnostics": [] }
+            "context": { "diagnostics": touching }
         }),
     )
+}
+
+/// The problems in a server's message as it sent them, with the file they are for when the message says. They are kept to send back when asking for fixes.
+pub fn reported(message: &Value) -> Option<(Option<PathBuf>, Vec<Value>)> {
+    if let Some(items) = message.pointer("/result/items").and_then(Value::as_array) {
+        return Some((None, items.clone()));
+    }
+    let path = uri_path(message.pointer("/params/uri")?.as_str()?)?;
+    let items = message.pointer("/params/diagnostics")?.as_array()?;
+    Some((Some(path), items.clone()))
 }
 
 /// One replacement in a document.
@@ -667,5 +694,27 @@ mod tests {
             spaces["params"]["options"],
             json!({ "tabSize": 2, "insertSpaces": true })
         );
+    }
+
+    #[test]
+    fn a_fix_request_carries_the_problems_on_its_lines() {
+        let problem = |line: usize| json!({ "range": { "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 3 } }, "code": 2304, "message": "x" });
+        let all = [problem(1), problem(4), problem(9)];
+        let request = code_action_request(5, Path::new("/p/a.ts"), (4, 0), (6, 2), &all);
+        assert_eq!(
+            request["params"]["context"]["diagnostics"],
+            json!([problem(4)])
+        );
+        let pulled = json!({ "id": 3, "result": { "kind": "full", "items": [problem(1)] } });
+        assert_eq!(reported(&pulled), Some((None, vec![problem(1)])));
+        let pushed = notification(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": "file:///p/a.ts", "diagnostics": [problem(2)] }),
+        );
+        assert_eq!(
+            reported(&pushed),
+            Some((Some("/p/a.ts".into()), vec![problem(2)]))
+        );
+        assert_eq!(reported(&json!({ "id": 3, "result": null })), None);
     }
 }

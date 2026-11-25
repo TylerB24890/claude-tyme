@@ -113,6 +113,8 @@ struct Running {
     documents: HashMap<PathBuf, u64>,
     /// Requests still waiting for their answer.
     asked: HashMap<u64, Asked>,
+    /// The problems last reported for each document, as the server sent them.
+    reported: HashMap<PathBuf, Vec<Value>>,
     idle_since: Option<Instant>,
 }
 
@@ -271,6 +273,7 @@ impl LanguageServers {
                 }
                 open
             });
+            running.reported.retain(|path, _| seen.contains(path));
             if !running.documents.is_empty() {
                 running.idle_since = None;
                 return true;
@@ -333,10 +336,12 @@ impl Running {
                 "renameProvider",
                 protocol::rename_request(id, &file.path, place(*at), name),
             ),
-            Ask::Actions(start, end) => (
-                "codeActionProvider",
-                protocol::code_action_request(id, &file.path, place(*start), place(*end)),
-            ),
+            Ask::Actions(start, end) => {
+                let reported = self.reported.get(&file.path).map_or(&[][..], Vec::as_slice);
+                let (start, end) = (place(*start), place(*end));
+                let request = protocol::code_action_request(id, &file.path, start, end, reported);
+                ("codeActionProvider", request)
+            }
             Ask::Resolve(action) => ("codeActionProvider", action.resolve_request(id)),
             Ask::Format => (
                 "documentFormattingProvider",
@@ -369,12 +374,18 @@ impl Running {
                 return None;
             }
             let (path, found) = protocol::published(message, source)?;
+            if let Some((_, reported)) = protocol::reported(message) {
+                self.reported.insert(path.clone(), reported);
+            }
             return Some((path, News::Problems(found)));
         }
         let id = message.get("id").and_then(Value::as_u64)?;
         Some(match self.asked.remove(&id)? {
             Asked::Problems(path) => {
                 let found = protocol::diagnostics(message, source)?;
+                if let Some((_, reported)) = protocol::reported(message) {
+                    self.reported.insert(path.clone(), reported);
+                }
                 (path, News::Problems(found))
             }
             Asked::About(path, ask) => {
@@ -429,6 +440,7 @@ fn start(
             includes,
             documents: HashMap::new(),
             asked: HashMap::new(),
+            reported: HashMap::new(),
             idle_since: None,
         })),
         Err(err) => Slot::Failed(err.to_string()),
