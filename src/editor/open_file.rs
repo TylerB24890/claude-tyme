@@ -76,6 +76,8 @@ pub struct OpenFile {
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
+    /// The revision the linter last looked at, so it runs again once typing pauses on a newer one.
+    pub linted: Option<u64>,
     /// When the text last changed, so work that follows typing can wait for a pause.
     pub edited: Instant,
     base: String,
@@ -124,6 +126,7 @@ impl OpenFile {
             actions: None,
             diagnostics: Vec::new(),
             lint_due: true,
+            linted: None,
             edited: Instant::now(),
             clean: 0,
             path,

@@ -301,9 +301,16 @@ impl Running {
         if sent != Some(revision) && hold {
             ctx.request_repaint_after(SETTLE - waited);
         } else if sent != Some(revision) {
-            let update = match sent {
-                Some(_) => did_change(&file.path, revision, file.doc.text()),
-                None => did_open(&file.path, language, revision, file.doc.text()),
+            let changes = file
+                .doc
+                .take_changes()
+                .filter(|_| self.server.takes_ranges());
+            let update = match (sent, changes) {
+                (Some(_), Some(changes)) => {
+                    protocol::did_change_ranges(&file.path, revision, &changes)
+                }
+                (Some(_), None) => did_change(&file.path, revision, file.doc.text()),
+                (None, _) => did_open(&file.path, language, revision, file.doc.text()),
             };
             self.server.send(update);
             self.documents.insert(file.path.clone(), revision);
@@ -509,7 +516,7 @@ chdir($0 =~ s{/[^/]*$}{}r);
 $| = 1;
 open(my $started, '>>', 'started'); print $started ($ENV{XDG_CONFIG_HOME} // ''), "\n"; close $started;
 my %reply = (
-    'initialize' => '{"capabilities":{"completionProvider":{"triggerCharacters":[".",">"]},"hoverProvider":true,"definitionProvider":true,"diagnosticProvider":{},"renameProvider":true,"documentFormattingProvider":true,"codeActionProvider":{"resolveProvider":true}}}',
+    'initialize' => '{"capabilities":{"completionProvider":{"triggerCharacters":[".",">"]},"hoverProvider":true,"definitionProvider":true,"diagnosticProvider":{},"renameProvider":true,"documentFormattingProvider":true,"codeActionProvider":{"resolveProvider":true},"textDocumentSync":{"openClose":true,"change":2}}}',
     'textDocument/diagnostic' => '{"kind":"full","items":[{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},"severity":1,"message":"Type error."}]}',
     'textDocument/completion' => '{"items":[{"label":"beta","sortText":"2"},{"label":"alpha","sortText":"1","detail":"const alpha: 1"}]}',
     'textDocument/hover' => '{"contents":{"kind":"markdown","value":"const a: number"}}',
@@ -700,6 +707,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
         let asked = sent.find("textDocument/completion").unwrap();
         assert!(changed < asked);
         assert!(sent.contains(r#""position":{"character":20,"line":0}"#));
+        assert!(sent.contains(r#""contentChanges":[{"range":{"end":{"character":22,"line":0},"start":{"character":18,"line":0}},"text":"b."}]"#));
     }
 
     #[test]

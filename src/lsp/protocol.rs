@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::editor::diagnostics::{Diagnostic, Severity};
+use crate::editor::document::TextChange;
 
 pub fn write_message(writer: &mut impl Write, message: &Value) -> io::Result<()> {
     let body = message.to_string();
@@ -115,6 +116,24 @@ pub fn did_change(path: &Path, version: u64, text: &str) -> Value {
         json!({
             "textDocument": { "uri": file_uri(path), "version": version },
             "contentChanges": [{ "text": text }]
+        }),
+    )
+}
+
+/// Tells the server only what changed. The changes apply in order, each to the text the one before it left.
+pub fn did_change_ranges(path: &Path, version: u64, changes: &[TextChange]) -> Value {
+    let changes: Vec<Value> = changes
+        .iter()
+        .map(|change| {
+            let range = json!({ "start": position(change.start), "end": position(change.end) });
+            json!({ "range": range, "text": change.text })
+        })
+        .collect();
+    notification(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": file_uri(path), "version": version },
+            "contentChanges": changes
         }),
     )
 }

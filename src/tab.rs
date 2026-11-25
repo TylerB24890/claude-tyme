@@ -43,6 +43,8 @@ use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::{ClaudeSignal, Signal};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How long typing has to stop before the project's linter looks at the unsaved text.
+const LINT_PAUSE: Duration = Duration::from_millis(800);
 const CLAUDE_COMMAND: &str = "claude";
 const CLAUDE_ICON_SIZE: f32 = 18.0;
 
@@ -488,9 +490,18 @@ impl Tab {
 
     fn run_lints(&mut self, ctx: &egui::Context) {
         for file in &mut self.files.files {
-            if !std::mem::take(&mut file.lint_due) {
+            let revision = file.doc.revision();
+            let waited = file.edited.elapsed();
+            let paused = file.linted != Some(revision) && waited >= LINT_PAUSE;
+            if !file.lint_due && file.linted != Some(revision) && !paused {
+                ctx.request_repaint_after(LINT_PAUSE - waited);
+            }
+            let running = self.lints.iter().any(|lint| lint.path == file.path);
+            if running || !(file.lint_due || paused) {
                 continue;
             }
+            file.lint_due = false;
+            file.linted = Some(revision);
             let Some(linter) = Linter::find(&file.path, self.tool_path.as_deref()) else {
                 continue;
             };

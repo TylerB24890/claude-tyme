@@ -83,6 +83,12 @@ impl Server {
             .is_some_and(|value| *value != Value::Bool(false) && !value.is_null())
     }
 
+    /// True when the server takes changes as ranges. Otherwise it wants the whole text each time.
+    pub fn takes_ranges(&self) -> bool {
+        let sync = &self.capabilities["textDocumentSync"];
+        sync.get("change").unwrap_or(sync).as_u64() == Some(2)
+    }
+
     pub fn ready(&self) -> bool {
         self.ready
     }

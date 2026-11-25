@@ -4,6 +4,15 @@ use std::time::{Duration, Instant};
 use ropey::Rope;
 
 const TYPING_PAUSE: Duration = Duration::from_millis(800);
+const CHANGE_LOG_LIMIT: usize = 512;
+
+/// One replacement as a language server takes it: the replaced range as lines and UTF-16 columns in the text before the change, and the new text.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextChange {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub text: String,
+}
 
 /// A cursor, or a selected range when the anchor and head differ. Positions are character offsets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +102,8 @@ pub struct Document {
     undo: Vec<Step>,
     redo: Vec<Step>,
     text: Option<String>,
+    /// Every change since the log was last taken, or None once there were too many to be worth replaying.
+    changes: Option<Vec<TextChange>>,
 }
 
 impl Document {
@@ -105,6 +116,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             text: None,
+            changes: Some(Vec::new()),
         }
     }
 
@@ -121,6 +133,11 @@ impl Document {
     pub fn text(&mut self) -> &str {
         let rope = &self.rope;
         self.text.get_or_insert_with(|| rope.to_string())
+    }
+
+    /// The changes since this was last called, for telling a language server only what changed. None means the whole text has to be sent instead.
+    pub fn take_changes(&mut self) -> Option<Vec<TextChange>> {
+        self.changes.replace(Vec::new())
     }
 
     pub fn selections(&self) -> &[Selection] {
@@ -289,6 +306,19 @@ impl Document {
             && (range.is_empty() || range.end == rope.line_to_char(last))
             && (text.is_empty() || text.ends_with('\n'));
         let appended = range.is_empty() && text.starts_with('\n') && at_line_end(rope, range.start);
+        let place = |at: usize| {
+            let line = rope.char_to_line(at);
+            let before = rope.slice(rope.line_to_char(line)..at);
+            (line, before.chars().map(char::len_utf16).sum())
+        };
+        match &mut self.changes {
+            Some(log) if log.len() < CHANGE_LOG_LIMIT => log.push(TextChange {
+                start: place(range.start),
+                end: place(range.end),
+                text: text.to_owned(),
+            }),
+            _ => self.changes = None,
+        }
         rope.remove(range.clone());
         rope.insert(range.start, text);
         let end_line = rope.char_to_line(range.start + text.chars().count());
@@ -542,5 +572,40 @@ mod tests {
         assert_eq!(ranges, [0..3, 4..6]);
         document.set_selections(Vec::new());
         assert_eq!(heads(&document), [0]);
+    }
+
+    #[test]
+    fn changes_are_logged_for_a_language_server() {
+        let mut document = Document::new("aé🚀b\ncd\n");
+        document.set_selections(vec![Selection::caret(3)]);
+        insert(&mut document, Kind::Other, "x");
+        document.set_selections(vec![Selection::new(5, 7)]);
+        insert(&mut document, Kind::Other, "");
+        let logged = document.take_changes().unwrap();
+        let typed = TextChange {
+            start: (0, 4),
+            end: (0, 4),
+            text: "x".into(),
+        };
+        let joined = TextChange {
+            start: (0, 6),
+            end: (1, 1),
+            text: String::new(),
+        };
+        assert_eq!(logged, [typed, joined]);
+        assert_eq!(document.take_changes(), Some(Vec::new()));
+        document.undo();
+        assert_eq!(document.take_changes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_long_run_of_changes_falls_back_to_the_whole_text() {
+        let mut document = Document::new("");
+        for _ in 0..=CHANGE_LOG_LIMIT {
+            insert(&mut document, Kind::Other, "a");
+        }
+        assert_eq!(document.take_changes(), None);
+        insert(&mut document, Kind::Other, "b");
+        assert_eq!(document.take_changes().unwrap().len(), 1);
     }
 }
