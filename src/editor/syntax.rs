@@ -11,6 +11,7 @@ use two_face::theme::EmbeddedThemeName;
 use crate::render::palette::foreground;
 
 const BUDGET: Duration = Duration::from_millis(8);
+const CHECKPOINT_EVERY: usize = 8;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
@@ -24,16 +25,17 @@ type State = (ParseState, HighlightState);
 struct Line {
     hash: u64,
     spans: Vec<(usize, Color32)>,
-    end: Option<State>,
+    /// The state at the end of the line. Kept on some lines only, since one costs about 1.5 KB.
+    checkpoint: Option<Box<State>>,
 }
 
-/// Tokenizing a whole file is too slow to repeat on every edit, so each line keeps the state at its end and an edit restarts from the first changed line.
+/// Tokenizing a whole file is too slow to repeat on every edit, so an edit restarts from the last checkpoint above it and stops at the first one below it that still holds.
 pub struct Highlight {
     syntax: Option<&'static SyntaxReference>,
     lines: Vec<Line>,
     seen: u64,
     dirty_from: usize,
-    /// The first line where tokenizing may stop once a line ends in the state it already holds. None when it must run to the end.
+    /// The first line where tokenizing may stop once it reaches a checkpoint that still holds. None when it must run to the end.
     settle_at: Option<usize>,
 }
 
@@ -95,13 +97,17 @@ impl Highlight {
             .count();
         let changed = prefix..hashes.len() - suffix;
         self.settle_at = (!self.pending()).then_some(changed.end);
-        self.dirty_from = self.dirty_from.min(prefix);
+        let restart = self.lines[..prefix]
+            .iter()
+            .rposition(|line| line.checkpoint.is_some())
+            .map_or(0, |line| line + 1);
+        self.dirty_from = self.dirty_from.min(restart);
         self.lines.splice(
             prefix..self.lines.len() - suffix,
             hashes[changed].iter().map(|&hash| Line {
                 hash,
                 spans: Vec::new(),
-                end: None,
+                checkpoint: None,
             }),
         );
     }
@@ -112,7 +118,7 @@ impl Highlight {
         }
         let highlighter = Highlighter::new(&THEME);
         let mut state = match self.dirty_from.checked_sub(1) {
-            Some(previous) => self.lines[previous].end.clone().unwrap(),
+            Some(previous) => *self.lines[previous].checkpoint.clone().unwrap(),
             None => (
                 ParseState::new(syntax),
                 HighlightState::new(&highlighter, ScopeStack::new()),
@@ -126,14 +132,20 @@ impl Highlight {
                 .map(|(style, piece)| (piece.len(), color(style.foreground)))
                 .collect();
             let settled = self.settle_at.is_some_and(|at| self.dirty_from >= at)
-                && line.end.as_ref() == Some(&state);
+                && line.checkpoint.as_deref() == Some(&state);
             if settled {
                 self.dirty_from = self.lines.len();
                 return;
             }
-            line.end = Some(state.clone());
             self.dirty_from += 1;
-            if started.elapsed() >= budget {
+            let out_of_time = started.elapsed() >= budget;
+            if line.checkpoint.is_some()
+                || self.dirty_from.is_multiple_of(CHECKPOINT_EVERY)
+                || out_of_time
+            {
+                line.checkpoint = Some(Box::new(state.clone()));
+            }
+            if out_of_time {
                 return;
             }
         }
@@ -244,17 +256,37 @@ mod tests {
     }
 
     #[test]
-    fn a_small_edit_stops_at_the_first_settled_line() {
+    fn a_small_edit_stops_at_the_next_checkpoint() {
         let mut highlight = highlight("a.rs");
         let text = "fn a() {}\n".repeat(50);
         colors(&mut highlight, &text);
+        let checkpoints = highlight
+            .lines
+            .iter()
+            .filter(|line| line.checkpoint.is_some())
+            .count();
+        assert_eq!(checkpoints, 50 / CHECKPOINT_EVERY);
+        highlight.lines[40].spans.clear();
         let edited = text.replacen("fn a", "fn b", 1);
         highlight.sync(&edited);
-        assert_eq!(highlight.dirty_from, 0);
-        highlight.tokenize(&edited, highlight.syntax.unwrap(), Duration::ZERO);
-        assert_eq!(highlight.dirty_from, 1);
-        highlight.tokenize(&edited, highlight.syntax.unwrap(), Duration::ZERO);
+        highlight.tokenize(&edited, highlight.syntax.unwrap(), FOREVER);
         assert!(!highlight.pending());
+        assert!(highlight.lines[40].spans.is_empty());
+    }
+
+    #[test]
+    fn an_edit_restarts_from_the_checkpoint_above_it() {
+        let mut highlight = highlight("a.rs");
+        let text = "fn a() {}\n".repeat(50);
+        colors(&mut highlight, &text);
+        let edited = format!(
+            "{}x\n{}",
+            "fn a() {}\n".repeat(20),
+            "fn a() {}\n".repeat(30)
+        );
+        highlight.sync(&edited);
+        assert_eq!(highlight.dirty_from, 16);
+        assert_eq!(colors(&mut highlight, &edited), fresh("a.rs", &edited));
     }
 
     #[test]
