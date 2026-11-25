@@ -41,6 +41,20 @@ pub fn replace(all: &mut Vec<Diagnostic>, source: &str, found: Vec<Diagnostic>) 
     });
 }
 
+/// Keeps entries on the text they were reported for after an edit: those below it move with their lines, and those on replaced lines are dropped, since what they pointed at is gone.
+pub fn shift(all: &mut Vec<Diagnostic>, at: usize, removed: usize, added: usize) {
+    all.retain_mut(|diagnostic| {
+        if diagnostic.line < at {
+            return true;
+        }
+        if diagnostic.line < at + removed {
+            return false;
+        }
+        diagnostic.line = diagnostic.line - removed + added;
+        true
+    });
+}
+
 pub fn on_line(all: &[Diagnostic], line: usize) -> &[Diagnostic] {
     let start = all.partition_point(|diagnostic| diagnostic.line < line);
     let end = all.partition_point(|diagnostic| diagnostic.line <= line);
@@ -116,6 +130,20 @@ mod tests {
         );
         let lines: Vec<(usize, &str)> = all.iter().map(|d| (d.line, d.source)).collect();
         assert_eq!(lines, [(1, "ts"), (5, "eslint"), (9, "ts")]);
+    }
+
+    #[test]
+    fn shift_moves_entries_below_an_edit_and_drops_those_on_it() {
+        let lines = |all: &[Diagnostic]| all.iter().map(|d| d.line).collect::<Vec<_>>();
+        let mut all: Vec<Diagnostic> = [1, 4, 5, 9]
+            .map(|line| diagnostic("a", line, Severity::Error))
+            .into();
+        shift(&mut all, 2, 0, 3);
+        assert_eq!(lines(&all), [1, 7, 8, 12]);
+        shift(&mut all, 7, 1, 1);
+        assert_eq!(lines(&all), [1, 8, 12]);
+        shift(&mut all, 0, 9, 0);
+        assert_eq!(lines(&all), [3]);
     }
 
     #[test]

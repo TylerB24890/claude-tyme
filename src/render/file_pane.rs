@@ -146,6 +146,9 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
     if response.changed() {
         file.touch();
     }
+    if let Some(edit) = file.highlight.take_edit() {
+        diagnostics::shift(&mut file.diagnostics, edit.at, edit.removed, edit.added);
+    }
     response
 }
 

@@ -29,6 +29,14 @@ struct Line {
     checkpoint: Option<Box<State>>,
 }
 
+/// Which lines an edit replaced, so marks tied to line numbers can follow the text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LineEdit {
+    pub at: usize,
+    pub removed: usize,
+    pub added: usize,
+}
+
 /// Tokenizing a whole file is too slow to repeat on every edit, so an edit restarts from the last checkpoint above it and stops at the first one below it that still holds.
 pub struct Highlight {
     syntax: Option<&'static SyntaxReference>,
@@ -37,6 +45,7 @@ pub struct Highlight {
     dirty_from: usize,
     /// The first line where tokenizing may stop once it reaches a checkpoint that still holds. None when it must run to the end.
     settle_at: Option<usize>,
+    edit: Option<LineEdit>,
 }
 
 impl Highlight {
@@ -47,7 +56,13 @@ impl Highlight {
             seen: hash(""),
             dirty_from: 0,
             settle_at: None,
+            edit: None,
         }
+    }
+
+    /// The change the last `layout` found in the text, if any. The first layout of a file is not a change.
+    pub fn take_edit(&mut self) -> Option<LineEdit> {
+        self.edit.take()
     }
 
     pub fn pending(&self) -> bool {
@@ -96,6 +111,13 @@ impl Highlight {
             .take_while(|(line, hash)| line.hash == **hash)
             .count();
         let changed = prefix..hashes.len() - suffix;
+        if !self.lines.is_empty() {
+            self.edit = Some(LineEdit {
+                at: prefix,
+                removed: self.lines.len() - suffix - prefix,
+                added: changed.len(),
+            });
+        }
         self.settle_at = (!self.pending()).then_some(changed.end);
         let restart = self.lines[..prefix]
             .iter()
@@ -253,6 +275,28 @@ mod tests {
         for text in steps {
             assert_eq!(colors(&mut highlight, text), fresh("a.rs", text));
         }
+    }
+
+    #[test]
+    fn an_edit_reports_the_lines_it_replaced() {
+        let mut highlight = highlight("a.rs");
+        highlight.sync("a\nb\nc\n");
+        assert_eq!(highlight.take_edit(), None);
+        highlight.sync("a\nx\ny\nb\nc\n");
+        let inserted = LineEdit {
+            at: 1,
+            removed: 0,
+            added: 2,
+        };
+        assert_eq!(highlight.take_edit(), Some(inserted));
+        highlight.sync("a\nx\ny\nB\nc\n");
+        let retyped = LineEdit {
+            at: 3,
+            removed: 1,
+            added: 1,
+        };
+        assert_eq!(highlight.take_edit(), Some(retyped));
+        assert_eq!(highlight.take_edit(), None);
     }
 
     #[test]

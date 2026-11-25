@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::diagnostics::{Diagnostic, Severity};
 use super::project_tool::{self, PHPCS_CONFIGS, has_any, package_has};
 
-const ESLINT_EXTENSIONS: [&str; 8] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+const ESLINT_EXTENSIONS: [&str; 9] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
 const ESLINT_CONFIGS: [&str; 12] = [
     "eslint.config.js",
     "eslint.config.mjs",
