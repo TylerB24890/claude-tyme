@@ -21,6 +21,7 @@ use crate::render::theme::{
 
 const GUTTER_GAP: f32 = 12.0;
 const FOLD_COLUMN: f32 = 16.0;
+const TEXT_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
 const CARET_WIDTH: f32 = 1.5;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
@@ -40,11 +41,16 @@ struct Layout {
 
 impl Layout {
     fn text_left(&self) -> f32 {
-        self.origin.x + self.gutter_width
+        self.origin.x + self.gutter_width + TEXT_PAD.x
     }
 
     fn row_top(&self, row: usize) -> f32 {
-        self.origin.y + row as f32 * self.row_height
+        self.origin.y + TEXT_PAD.y + row as f32 * self.row_height
+    }
+
+    /// The row under a height on screen, which may be past the last one.
+    fn row_at(&self, y: f32) -> usize {
+        ((y - self.origin.y - TEXT_PAD.y) / self.row_height).max(0.0) as usize
     }
 }
 
@@ -81,8 +87,8 @@ pub fn show(
     let lines = file.doc.rope().len_lines();
     let gutter_width = lines.to_string().len() as f32 * digit + GUTTER_GAP + FOLD_COLUMN;
     let rows = Rows::new(file.folds.hidden(file.doc.rope()), lines);
-    let width = gutter_width + (longest_line(ui, id, file) + 4) as f32 * digit;
-    let height = (rows.count() + 1) as f32 * row_height;
+    let width = gutter_width + TEXT_PAD.x + (longest_line(ui, id, file) + 4) as f32 * digit;
+    let height = TEXT_PAD.y + (rows.count() + 1) as f32 * row_height;
     ScrollArea::both()
         .id_salt(id.with("scroll"))
         .auto_shrink(false)
@@ -106,8 +112,8 @@ pub fn show(
             if editable {
                 pointer(ui, file, &layout, &response);
             }
-            let first = (viewport.min.y / row_height).floor() as usize;
-            let last = (viewport.max.y / row_height).ceil() as usize;
+            let first = layout.row_at(rect.min.y + viewport.min.y);
+            let last = layout.row_at(rect.min.y + viewport.max.y) + 1;
             paint(ui, id, file, &layout, first..last.min(layout.rows.count()));
             if std::mem::take(&mut file.reveal) {
                 let caret = caret_rect(ui, file, &layout, file.doc.primary().head);
@@ -302,7 +308,7 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
         return;
     };
     let rope = file.doc.rope();
-    let row = ((position.y - layout.origin.y) / layout.row_height).max(0.0) as usize;
+    let row = layout.row_at(position.y);
     let line = layout
         .rows
         .line_at(row.min(layout.rows.count().saturating_sub(1)));
