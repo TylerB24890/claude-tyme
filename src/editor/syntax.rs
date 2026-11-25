@@ -156,3 +156,117 @@ fn color(color: Color) -> Color32 {
 fn hash(text: &str) -> u64 {
     eframe::egui::util::hash(text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOREVER: Duration = Duration::from_secs(60);
+
+    fn highlight(name: &str) -> Highlight {
+        Highlight::for_file(Path::new(name), "")
+    }
+
+    fn colors(highlight: &mut Highlight, text: &str) -> Vec<(String, Color32)> {
+        highlight.sync(text);
+        highlight.tokenize(text, highlight.syntax.unwrap(), FOREVER);
+        assert!(!highlight.pending());
+        let job = highlight.layout(text, FontId::monospace(13.0), 100.0);
+        assert_eq!(job.text, text);
+        job.sections
+            .iter()
+            .map(|section| {
+                let range = section.byte_range.start.0..section.byte_range.end.0;
+                (text[range].to_owned(), section.format.color)
+            })
+            .collect()
+    }
+
+    fn fresh(name: &str, text: &str) -> Vec<(String, Color32)> {
+        colors(&mut highlight(name), text)
+    }
+
+    fn syntax_name(name: &str, text: &str) -> Option<&'static str> {
+        find_syntax(Path::new(name), text).map(|syntax| syntax.name.as_str())
+    }
+
+    #[test]
+    fn finds_the_syntax_by_name_extension_or_first_line() {
+        assert_eq!(syntax_name("src/main.rs", ""), Some("Rust"));
+        assert_eq!(syntax_name("Cargo.toml", ""), Some("TOML"));
+        assert_eq!(syntax_name("a.ts", ""), Some("TypeScript"));
+        assert_eq!(syntax_name("a.tsx", ""), Some("TypeScriptReact"));
+        assert_eq!(syntax_name("a.scss", ""), Some("SCSS"));
+        assert_eq!(syntax_name("a.PHP", ""), Some("PHP"));
+        assert_eq!(syntax_name("Dockerfile", ""), Some("Dockerfile"));
+        assert_eq!(
+            syntax_name("run", "#!/bin/sh\n"),
+            Some("Bourne Again Shell (bash)")
+        );
+        assert_eq!(syntax_name("notes.unknown", "plain words"), None);
+    }
+
+    #[test]
+    fn a_file_without_a_syntax_is_one_color() {
+        let mut highlight = highlight("notes.unknown");
+        let job = highlight.layout("fn main() {}\n", FontId::monospace(13.0), 100.0);
+        assert_eq!(job.sections.len(), 1);
+        assert!(!highlight.pending());
+    }
+
+    #[test]
+    fn code_gets_more_than_one_color() {
+        let spans = fresh("a.rs", "fn main() { let x = \"hi\"; }\n");
+        let keyword = spans.iter().find(|(text, _)| text == "fn").unwrap().1;
+        let string = spans
+            .iter()
+            .find(|(text, _)| text.contains("hi"))
+            .unwrap()
+            .1;
+        assert_ne!(keyword, string);
+    }
+
+    #[test]
+    fn edits_match_a_fresh_highlight() {
+        let mut highlight = highlight("a.rs");
+        let steps = [
+            "fn a() {}\nfn b() {}\nfn c() {}\n",
+            "fn a() {}\n/* open\nfn b() {}\nfn c() {}\n",
+            "fn a() {}\n/* open */\nfn b() {}\nfn c() {}\n",
+            "fn a() {}\nfn c() {}\n",
+            "fn a() {}\nfn c() {}",
+            "",
+            "let s = \"é🚀\";\r\nlet t = 1;\r\n",
+        ];
+        for text in steps {
+            assert_eq!(colors(&mut highlight, text), fresh("a.rs", text));
+        }
+    }
+
+    #[test]
+    fn a_small_edit_stops_at_the_first_settled_line() {
+        let mut highlight = highlight("a.rs");
+        let text = "fn a() {}\n".repeat(50);
+        colors(&mut highlight, &text);
+        let edited = text.replacen("fn a", "fn b", 1);
+        highlight.sync(&edited);
+        assert_eq!(highlight.dirty_from, 0);
+        highlight.tokenize(&edited, highlight.syntax.unwrap(), Duration::ZERO);
+        assert_eq!(highlight.dirty_from, 1);
+        highlight.tokenize(&edited, highlight.syntax.unwrap(), Duration::ZERO);
+        assert!(!highlight.pending());
+    }
+
+    #[test]
+    fn an_edit_during_a_pending_pass_still_reaches_the_end() {
+        let mut highlight = highlight("a.rs");
+        let text = "fn a() {}\n".repeat(20);
+        colors(&mut highlight, &text);
+        let opened = format!("/*\n{text}");
+        highlight.sync(&opened);
+        highlight.tokenize(&opened, highlight.syntax.unwrap(), Duration::ZERO);
+        assert!(highlight.pending());
+        let edited = format!("/* x\n{text}");
+        assert_eq!(colors(&mut highlight, &edited), fresh("a.rs", &edited));
+    }
+}
