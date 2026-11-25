@@ -1,12 +1,16 @@
+use eframe::egui::epaint::text::PlacedRow;
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditOutput;
 use eframe::egui::{
-    self, Align, Align2, Button, EventFilter, FontId, Layout, Margin, ScrollArea, Sense, TextEdit,
+    self, Align, Align2, Button, EventFilter, FontId, Label, Layout, Margin, RichText, ScrollArea,
+    Sense, Stroke, TextEdit,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
+use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
-use crate::render::theme::{ERROR, STATUS_COLOR, TEXT};
+use crate::render::theme::{ERROR, STATUS_COLOR, TEXT, WARNING};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
     tab: true,
@@ -21,6 +25,7 @@ pub enum PaneAction {
     Overwrite,
     Cancel,
     MergeWithClaude,
+    FixWithClaude,
     Close,
 }
 
@@ -51,6 +56,7 @@ pub fn show(
         .inner;
     ui.separator();
     let action = notice_bar(ui, &file.notice);
+    let mut fix = false;
     let response = match file.mode {
         ViewMode::Preview => {
             let rect = ui.available_rect_before_wrap();
@@ -62,37 +68,14 @@ pub fn show(
             ui.interact(rect, id, Sense::focusable_noninteractive())
         }
         ViewMode::Markdown => {
-            let editable = file.notice != Notice::Merging;
-            let highlight = &mut file.highlight;
-            let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                let job = highlight.layout(buffer.as_str(), font.clone(), wrap_width);
-                if highlight.pending() {
-                    ui.ctx().request_repaint();
-                }
-                ui.fonts_mut(|f| f.layout_job(job))
-            };
-            let lines = file.text.matches('\n').count() + 1;
-            let digit = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-            let gutter = lines.to_string().len() as f32 * digit + GUTTER_GAP;
-            ScrollArea::vertical()
-                .id_salt((id, "markdown"))
-                .show(ui, |ui| {
-                    let output = TextEdit::multiline(&mut file.text)
-                        .id(id)
-                        .interactive(editable)
-                        .font(font.clone())
-                        .layouter(&mut layouter)
-                        .event_filter(HOLD_FOCUS)
-                        .margin(Margin {
-                            left: gutter as i8,
-                            ..Margin::symmetric(4, 2)
-                        })
-                        .desired_width(f32::INFINITY)
-                        .show(ui);
-                    line_numbers(ui, &output, font.clone());
-                    output.response.response
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                fix = problems_strip(ui, id, &file.diagnostics);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    editor(ui, id, file, font)
                 })
                 .inner
+            })
+            .inner
         }
     };
     if !focused {
@@ -102,42 +85,208 @@ pub fn show(
     } else {
         response.request_focus();
     }
-    if close { PaneAction::Close } else { action }
+    if close {
+        PaneAction::Close
+    } else if fix {
+        PaneAction::FixWithClaude
+    } else {
+        action
+    }
 }
 
-fn line_numbers(ui: &egui::Ui, output: &TextEditOutput, font: FontId) {
+fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) -> egui::Response {
+    let editable = file.notice != Notice::Merging;
+    let highlight = &mut file.highlight;
+    let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+        let job = highlight.layout(buffer.as_str(), font.clone(), wrap_width);
+        if highlight.pending() {
+            ui.ctx().request_repaint();
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let lines = file.text.matches('\n').count() + 1;
+    let digit = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let gutter_width = lines.to_string().len() as f32 * digit + GUTTER_GAP;
+    let jump: Option<(usize, usize)> = ui.data_mut(|data| data.remove_temp(jump_id(id)));
+    let jump =
+        jump.map(|(line, column)| CCursor::new(diagnostics::char_index(&file.text, line, column)));
+    if let Some(cursor) = jump {
+        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        TextEdit::store_state(ui.ctx(), id, state);
+    }
+    ScrollArea::vertical()
+        .id_salt((id, "markdown"))
+        .show(ui, |ui| {
+            let output = TextEdit::multiline(&mut file.text)
+                .id(id)
+                .interactive(editable)
+                .font(font.clone())
+                .layouter(&mut layouter)
+                .event_filter(HOLD_FOCUS)
+                .margin(Margin {
+                    left: gutter_width as i8,
+                    ..Margin::symmetric(4, 2)
+                })
+                .desired_width(f32::INFINITY)
+                .show(ui);
+            if let Some(cursor) = jump {
+                let rect = output.galley.pos_from_cursor(cursor);
+                ui.scroll_to_rect(
+                    rect.translate(output.galley_pos.to_vec2()),
+                    Some(Align::Center),
+                );
+            }
+            if let Some(line) = gutter(ui, id, &output, font.clone(), &file.diagnostics) {
+                ui.data_mut(|data| data.insert_temp(cursor_line_id(id), line));
+            }
+            output.response.response
+        })
+        .inner
+}
+
+fn jump_id(id: egui::Id) -> egui::Id {
+    id.with("jump")
+}
+
+fn cursor_line_id(id: egui::Id) -> egui::Id {
+    id.with("cursor-line")
+}
+
+/// Shows the problem on the cursor's line, which the editor recorded last frame. Returns true when the fix button was clicked.
+fn problems_strip(ui: &mut egui::Ui, id: egui::Id, all: &[Diagnostic]) -> bool {
+    if all.is_empty() {
+        return false;
+    }
+    let cursor_line: Option<usize> = ui.data(|data| data.get_temp(cursor_line_id(id)));
+    let count = |severity| {
+        all.iter()
+            .filter(|diagnostic| diagnostic.severity == severity)
+            .count()
+    };
+    let fix = ui
+        .horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fix = ui
+                    .button("Fix with Claude")
+                    .on_hover_text(
+                        "Puts a prompt in Claude's input box, or copies it when Claude isn't waiting.",
+                    )
+                    .clicked();
+                if ui.button("Next").clicked()
+                    && let Some(next) = diagnostics::next_after(all, cursor_line)
+                {
+                    let column = next.columns.as_ref().map_or(0, |columns| columns.start);
+                    ui.data_mut(|data| data.insert_temp(jump_id(id), (next.line, column)));
+                    ui.ctx().request_repaint();
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    for (severity, color) in [(Severity::Error, ERROR), (Severity::Warning, WARNING)]
+                    {
+                        let count = count(severity);
+                        if count > 0 {
+                            ui.colored_label(color, format!("● {count}"));
+                        }
+                    }
+                    let here = cursor_line.and_then(|line| diagnostics::on_line(all, line).first());
+                    if let Some(diagnostic) = here {
+                        let text = format!("{} [{}]", diagnostic.message, diagnostic.source);
+                        ui.add(Label::new(RichText::new(text).color(STATUS_COLOR)).truncate());
+                    }
+                });
+                fix
+            })
+            .inner
+        })
+        .inner;
+    ui.separator();
+    fix
+}
+
+/// Returns the cursor's line, counted from zero.
+fn gutter(
+    ui: &egui::Ui,
+    id: egui::Id,
+    output: &TextEditOutput,
+    font: FontId,
+    all: &[Diagnostic],
+) -> Option<usize> {
     let rows = &output.galley.rows;
     let line_of = |row: usize| {
         let above = rows[..row].iter().filter(|row| row.ends_with_newline);
-        above.count() + 1
+        above.count()
     };
     let current = output
         .cursor_range
         .map(|range| line_of(output.galley.layout_from_cursor(range.primary).row));
     let visible = ui.clip_rect().y_range();
-    let right = output.galley_pos.x - GUTTER_GAP;
-    let mut line = 0;
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 && !rows[index - 1].ends_with_newline {
-            continue;
+    let left = output.response.response.rect.left();
+    let (mut line, mut start) = (0, 0);
+    while start < rows.len() {
+        let wrapped = rows[start..].iter().position(|row| row.ends_with_newline);
+        let end = wrapped.map_or(rows.len(), |last| start + last + 1);
+        let top = output.galley_pos.y + rows[start].pos.y;
+        let bottom = output.galley_pos.y + rows[end - 1].pos.y + rows[end - 1].size.y;
+        if visible.intersects((top..=bottom).into()) {
+            let found = diagnostics::on_line(all, line);
+            let color = match diagnostics::worst(found) {
+                Some(severity) => severity_color(severity),
+                None if current == Some(line) => TEXT,
+                None => STATUS_COLOR,
+            };
+            let number = egui::pos2(output.galley_pos.x - GUTTER_GAP, top);
+            ui.painter()
+                .text(number, Align2::RIGHT_TOP, line + 1, font.clone(), color);
+            for diagnostic in found {
+                underline(ui, output, &rows[start..end], diagnostic);
+            }
+            if !found.is_empty() {
+                let cell = egui::Rect::from_min_max(
+                    egui::pos2(left, top),
+                    egui::pos2(output.galley_pos.x, top + rows[start].size.y),
+                );
+                let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+                ui.interact(cell, id.with(("problems", line)), Sense::hover())
+                    .on_hover_text(messages.join("\n"));
+            }
         }
         line += 1;
-        let top = output.galley_pos.y + row.pos.y;
-        if !visible.intersects((top..=top + row.row.size.y).into()) {
-            continue;
+        start = end;
+    }
+    current
+}
+
+fn underline(ui: &egui::Ui, output: &TextEditOutput, rows: &[PlacedRow], diagnostic: &Diagnostic) {
+    let stroke = Stroke::new(1.0, severity_color(diagnostic.severity));
+    let mut unit = 0;
+    for row in rows {
+        let mut span: Option<(f32, f32)> = None;
+        let mut leading = true;
+        for glyph in &row.glyphs {
+            leading &= glyph.chr.is_whitespace();
+            let marked = match &diagnostic.columns {
+                Some(columns) => columns.contains(&unit),
+                None => !leading,
+            };
+            unit += glyph.chr.len_utf16();
+            if marked {
+                let right = glyph.pos.x + glyph.advance_width;
+                span = Some((span.map_or(glyph.pos.x, |(left, _)| left), right));
+            }
         }
-        let color = if current == Some(line) {
-            TEXT
-        } else {
-            STATUS_COLOR
-        };
-        ui.painter().text(
-            egui::pos2(right, top),
-            Align2::RIGHT_TOP,
-            line,
-            font.clone(),
-            color,
-        );
+        if let Some((left, right)) = span {
+            let origin = output.galley_pos + row.pos.to_vec2();
+            let y = origin.y + row.size.y - 1.0;
+            ui.painter()
+                .hline(origin.x + left..=origin.x + right, y, stroke);
+        }
+    }
+}
+
+fn severity_color(severity: Severity) -> egui::Color32 {
+    match severity {
+        Severity::Error => ERROR,
+        Severity::Warning => WARNING,
     }
 }
 
@@ -174,4 +323,54 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
     }
     ui.separator();
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::fixture;
+    use eframe::egui::{Context, Pos2, RawInput, Rect};
+
+    fn frame(ctx: &Context, file: &mut OpenFile) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 300.0))),
+            ..Default::default()
+        };
+        let mut cache = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            let cache = cache.get_or_insert_with(CommonMarkCache::default);
+            show(ui, TabId(1), file, cache, FontId::monospace(13.0), true);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_editor_draws_problems_and_jumps_to_them() {
+        let dir = fixture("file-pane-problems");
+        let path = dir.join("a.ts");
+        std::fs::write(&path, "const a = 1\n".repeat(200)).unwrap();
+        let mut file = OpenFile::open(path, "a.ts".into()).unwrap();
+        for (line, columns) in [
+            (0, None),
+            (150, Some(6..7)),
+            (150, Some(0..usize::MAX)),
+            (999, None),
+        ] {
+            file.diagnostics.push(Diagnostic {
+                source: "eslint",
+                severity: Severity::Error,
+                line,
+                columns,
+                message: "problem".into(),
+            });
+        }
+        let ctx = Context::default();
+        frame(&ctx, &mut file);
+        let id = egui::Id::unique(("file-pane", 1u64, &file.path));
+        ctx.data_mut(|data| data.insert_temp(jump_id(id), (150usize, 6usize)));
+        frame(&ctx, &mut file);
+        frame(&ctx, &mut file);
+        let line: Option<usize> = ctx.data(|data| data.get_temp(cursor_line_id(id)));
+        assert_eq!(line, Some(150));
+    }
 }

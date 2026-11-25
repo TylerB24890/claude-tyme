@@ -1,8 +1,8 @@
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::path::Path;
+use std::process::Command;
+
+use super::project_tool::{self, PHPCS_CONFIGS, has_any, package_has};
 
 const PRETTIER_EXTENSIONS: [&str; 15] = [
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "css", "scss", "less", "json", "html", "vue", "yaml",
@@ -22,12 +22,6 @@ const PRETTIER_CONFIGS: [&str; 12] = [
     "prettier.config.mjs",
     "prettier.config.ts",
 ];
-const PHPCS_CONFIGS: [&str; 4] = [
-    ".phpcs.xml",
-    "phpcs.xml",
-    ".phpcs.xml.dist",
-    "phpcs.xml.dist",
-];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tool {
@@ -41,51 +35,35 @@ pub struct Formatter {
 }
 
 impl Formatter {
-    /// A formatter is used only when the file's project has both the tool and a config for it, so saving never reformats a file its project doesn't format.
     pub fn find(file: &Path, path: Option<&OsStr>) -> Option<Formatter> {
-        let extension = file.extension()?.to_str()?.to_ascii_lowercase();
-        let (tool, program, config_dir) = if extension == "php" {
-            let config = find_up(file, |dir| has_any(dir, &PHPCS_CONFIGS))?;
-            (Tool::Phpcbf, "vendor/bin/phpcbf", config)
-        } else if PRETTIER_EXTENSIONS.contains(&extension.as_str()) {
-            let config = find_up(file, |dir| {
-                has_any(dir, &PRETTIER_CONFIGS) || package_configures_prettier(dir)
-            })?;
-            (Tool::Prettier, "node_modules/.bin/prettier", config)
-        } else {
-            return None;
-        };
-        let program = find_up(file, |dir| dir.join(program).is_file())?.join(program);
-        let mut command = Command::new(program);
-        match tool {
-            Tool::Prettier => command.arg("--stdin-filepath").arg(file),
-            Tool::Phpcbf => {
-                let mut stdin_path = OsString::from("--stdin-path=");
-                stdin_path.push(file);
-                command.arg(stdin_path).arg("-")
-            }
-        };
-        command.current_dir(config_dir);
-        if let Some(path) = path {
-            command.env("PATH", path);
+        let extension = project_tool::extension(file)?;
+        if extension == "php" {
+            let configured = |dir: &Path| has_any(dir, &PHPCS_CONFIGS);
+            let mut command = project_tool::command(file, "vendor/bin/phpcbf", configured, path)?;
+            let mut stdin_path = OsString::from("--stdin-path=");
+            stdin_path.push(file);
+            command.arg("-q").arg(stdin_path).arg("-");
+            return Some(Formatter {
+                tool: Tool::Phpcbf,
+                command,
+            });
         }
-        Some(Formatter { tool, command })
+        if !PRETTIER_EXTENSIONS.contains(&extension.as_str()) {
+            return None;
+        }
+        let configured =
+            |dir: &Path| has_any(dir, &PRETTIER_CONFIGS) || package_has(dir, "prettier");
+        let mut command =
+            project_tool::command(file, "node_modules/.bin/prettier", configured, path)?;
+        command.arg("--stdin-filepath").arg(file);
+        Some(Formatter {
+            tool: Tool::Prettier,
+            command,
+        })
     }
 
-    pub fn run(mut self, text: &str) -> Result<String, String> {
-        self.command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = self.command.spawn().map_err(|err| err.to_string())?;
-        let mut stdin = child.stdin.take();
-        let input = text.to_owned();
-        thread::spawn(move || {
-            if let Some(stdin) = &mut stdin {
-                let _ = stdin.write_all(input.as_bytes());
-            }
-        });
-        let output = child.wait_with_output().map_err(|err| err.to_string())?;
+    pub fn run(self, text: &str) -> Result<String, String> {
+        let output = project_tool::run(self.command, text).map_err(|err| err.to_string())?;
         let formatted = String::from_utf8_lossy(&output.stdout);
         if accepts(self.tool, output.status.code(), text, &formatted) {
             return Ok(formatted.into_owned());
@@ -109,35 +87,13 @@ fn accepts(tool: Tool, code: Option<i32>, input: &str, output: &str) -> bool {
     }
 }
 
-fn find_up(file: &Path, found: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    for dir in file.ancestors().skip(1) {
-        if found(dir) {
-            return Some(dir.to_path_buf());
-        }
-        if dir.join(".git").exists() {
-            return None;
-        }
-    }
-    None
-}
-
-fn has_any(dir: &Path, names: &[&str]) -> bool {
-    names.iter().any(|name| dir.join(name).is_file())
-}
-
-fn package_configures_prettier(dir: &Path) -> bool {
-    std::fs::read(dir.join("package.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|package| package.get("prettier").is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::fixture;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     fn tool(dir: &Path, program: &str, script: &str) {
         let path = dir.join(program);

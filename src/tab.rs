@@ -13,7 +13,9 @@ use eframe::egui;
 use egui_commonmark::CommonMarkCache;
 
 use crate::activity::Activity;
+use crate::editor::diagnostics::{self, Diagnostic};
 use crate::editor::format::Formatter;
+use crate::editor::lint::Linter;
 use crate::editor::merge::{self, claude_command, merge_prompt, merge_succeeded};
 use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome};
 use crate::git::{RepoInfo, repo_info};
@@ -53,6 +55,12 @@ struct Format {
     path: PathBuf,
     before: String,
     formatted: Receiver<Result<String, String>>,
+}
+
+struct Lint {
+    path: PathBuf,
+    source: &'static str,
+    found: Receiver<Vec<Diagnostic>>,
 }
 
 pub enum TabEvent {
@@ -96,6 +104,7 @@ pub struct Tab {
     merges: usize,
     claude_merges: Vec<ClaudeMerge>,
     formats: Vec<Format>,
+    lints: Vec<Lint>,
     last_check: Option<Instant>,
 }
 
@@ -147,6 +156,7 @@ impl Tab {
             merges: 0,
             claude_merges: Vec::new(),
             formats: Vec::new(),
+            lints: Vec::new(),
             last_check: None,
         })
     }
@@ -237,6 +247,7 @@ impl Tab {
         self.check_files(ctx);
         self.finish_merges(ctx);
         self.finish_formats();
+        self.run_lints(ctx);
         tab_events
     }
 
@@ -394,6 +405,10 @@ impl Tab {
                 let path = file.path.clone();
                 self.start_merge(ui.ctx(), path, before, prompt);
             }
+            PaneAction::FixWithClaude => {
+                let prompt = diagnostics::fix_prompt(&file.path, &file.diagnostics);
+                self.hand_to_claude(ui.ctx(), prompt);
+            }
             PaneAction::Close => return true,
             PaneAction::None => {}
         }
@@ -444,15 +459,57 @@ impl Tab {
             }
             return;
         }
-        let reason =
-            if self.mode == Mode::Claude(ClaudeBox::Visible) && self.input.text().is_empty() {
-                self.input.set_text(ctx, claude_merge.prompt.clone());
-                "Claude couldn't merge. The prompt is in the input box."
-            } else {
-                ctx.copy_text(claude_merge.prompt.clone());
-                "Claude couldn't merge. The prompt was copied to the clipboard."
+        let reason = if self.hand_to_claude(ctx, claude_merge.prompt.clone()) {
+            "Claude couldn't merge. The prompt is in the input box."
+        } else {
+            "Claude couldn't merge. The prompt was copied to the clipboard."
+        };
+        if let Some(file) = merging_file(&mut self.files.files, &claude_merge.path) {
+            file.notice = Notice::MergeFailed(reason.to_owned());
+        }
+    }
+
+    /// Returns true when the prompt went into Claude's input box, false when it was copied to the clipboard instead.
+    fn hand_to_claude(&mut self, ctx: &egui::Context, prompt: String) -> bool {
+        let waiting = self.mode == Mode::Claude(ClaudeBox::Visible) && self.input.text().is_empty();
+        if waiting {
+            self.input.set_text(ctx, prompt);
+        } else {
+            ctx.copy_text(prompt);
+        }
+        waiting
+    }
+
+    fn run_lints(&mut self, ctx: &egui::Context) {
+        for file in &mut self.files.files {
+            if !std::mem::take(&mut file.lint_due) {
+                continue;
+            }
+            let Some(linter) = Linter::find(&file.path, self.tool_path.as_deref()) else {
+                continue;
             };
-        file.notice = Notice::MergeFailed(reason.to_owned());
+            let (ctx, text) = (ctx.clone(), file.text.clone());
+            self.lints.push(Lint {
+                path: file.path.clone(),
+                source: linter.source,
+                found: in_background(move || {
+                    let found = linter.run(&text);
+                    ctx.request_repaint();
+                    found
+                }),
+            });
+        }
+        for lint in std::mem::take(&mut self.lints) {
+            match lint.found.try_recv() {
+                Ok(found) => {
+                    if let Some(file) = self.files.files.iter_mut().find(|f| f.path == lint.path) {
+                        diagnostics::replace(&mut file.diagnostics, lint.source, found);
+                    }
+                }
+                Err(TryRecvError::Empty) => self.lints.push(lint),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
     }
 
     pub fn save_shown(&mut self, ctx: &egui::Context) {

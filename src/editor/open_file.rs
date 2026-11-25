@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use super::diagnostics::Diagnostic;
 use super::merge::{self, Backups, Merge};
 use super::syntax::Highlight;
 
@@ -41,6 +42,9 @@ pub struct OpenFile {
     /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
     pub preview: bool,
     pub highlight: Highlight,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
+    pub lint_due: bool,
     base: String,
     modified: Option<SystemTime>,
 }
@@ -69,6 +73,8 @@ impl OpenFile {
         };
         Ok(OpenFile {
             highlight: Highlight::for_file(&path, &text),
+            diagnostics: Vec::new(),
+            lint_due: true,
             path,
             label,
             base: text.clone(),
@@ -110,6 +116,7 @@ impl OpenFile {
         self.base = self.text.clone();
         self.modified = modified_time(&self.path);
         self.notice = Notice::None;
+        self.lint_due = true;
         Ok(())
     }
 
@@ -133,6 +140,7 @@ impl OpenFile {
                 self.base = merged;
                 self.modified = modified_time(&self.path);
                 self.notice = Notice::None;
+                self.lint_due = true;
                 Ok(SaveOutcome::Merged)
             }
             Merge::Conflict(backups) => {
@@ -148,6 +156,7 @@ impl OpenFile {
         self.text = text;
         self.modified = modified_time(&self.path);
         self.notice = Notice::None;
+        self.lint_due = true;
         Ok(())
     }
 }
