@@ -78,6 +78,13 @@ pub fn char_index(rope: &ropey::Rope, line: usize, column: usize) -> usize {
     rope.line_to_char(line) + before.count()
 }
 
+/// The line and UTF-16 column of a character offset, which is how language servers address text.
+pub fn position(rope: &ropey::Rope, at: usize) -> (usize, usize) {
+    let line = rope.char_to_line(at);
+    let before = rope.slice(rope.line_to_char(line)..at);
+    (line, before.chars().map(char::len_utf16).sum())
+}
+
 pub fn fix_prompt(file: &std::path::Path, all: &[Diagnostic]) -> String {
     let mut prompt = format!("Fix these problems in {}:\n", file.display());
     for diagnostic in all {
@@ -159,6 +166,9 @@ mod tests {
         assert_eq!(char_index(&rope, 0, 3), 2);
         assert_eq!(char_index(&rope, 0, 99), 3);
         assert_eq!(char_index(&rope, 1, 1), 5);
+        assert_eq!(position(&rope, 2), (0, 3));
+        assert_eq!(position(&rope, 5), (1, 1));
+        assert_eq!(position(&rope, 7), (2, 0));
     }
 
     #[test]

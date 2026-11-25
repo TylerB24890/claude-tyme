@@ -28,6 +28,7 @@ use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::layout::TabId;
 use crate::lsp::LanguageServers;
+use crate::lsp::protocol::Location;
 use crate::project_files;
 use crate::render::file_pane::{self, PaneAction};
 use crate::render::fonts::TermFonts;
@@ -624,6 +625,11 @@ impl Tab {
 
     pub fn files_mut(&mut self) -> &mut OpenFiles {
         &mut self.files
+    }
+
+    /// A definition the shown file wants opened, which only the app can do since it owns opening files.
+    pub fn take_goto(&mut self) -> Option<Location> {
+        self.files.shown_mut()?.goto.take()
     }
 
     pub fn sync_languages(&mut self, ctx: &egui::Context, servers: &mut LanguageServers) {

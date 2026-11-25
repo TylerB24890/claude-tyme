@@ -364,4 +364,48 @@ mod tests {
         frame(&ctx, &mut file, vec![press(Key::G, back)]);
         assert_eq!(file.doc.primary().range(), 0..3);
     }
+
+    #[test]
+    fn completions_open_narrow_and_insert() {
+        use crate::lsp::protocol::Completion;
+        use crate::lsp::{Answer, Ask};
+        let mut file = open("complete", "wp\n");
+        file.triggers = Some(vec!['.']);
+        let ctx = Context::default();
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        file.doc.set_selections(vec![Selection::caret(2)]);
+        frame(&ctx, &mut file, vec![egui::Event::Text(".".into())]);
+        assert_eq!(file.ask.take(), Some(Ask::Completion(3)));
+        let item = |label: &str| Completion {
+            label: label.into(),
+            detail: "detail".into(),
+            insert: label.into(),
+        };
+        file.answer = Some(Answer::Completion {
+            at: 3,
+            items: vec![item("addAction"), item("getPost"), item("getPosts")],
+        });
+        frame(&ctx, &mut file, vec![egui::Event::Text("g".into())]);
+        assert!(file.suggestions.is_some());
+        assert_eq!(file.ask, None);
+        frame(
+            &ctx,
+            &mut file,
+            vec![press(Key::ArrowDown, Modifiers::NONE)],
+        );
+        frame(&ctx, &mut file, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(file.text(), "wp.getPosts\n");
+        assert!(file.suggestions.is_none());
+
+        frame(&ctx, &mut file, vec![press(Key::F12, Modifiers::NONE)]);
+        assert_eq!(file.ask.take(), Some(Ask::Definition(11)));
+        file.answer = Some(Answer::Definition(vec![crate::lsp::protocol::Location {
+            path: file.path.clone(),
+            line: 0,
+            column: 1,
+        }]));
+        frame(&ctx, &mut file, Vec::new());
+        assert_eq!(file.doc.primary().head, 1);
+    }
 }

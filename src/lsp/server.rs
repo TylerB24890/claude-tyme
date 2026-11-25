@@ -23,6 +23,8 @@ pub struct Server {
     ready: bool,
     queued: Vec<Value>,
     next_id: u64,
+    /// What the server said it can do, once it has answered `initialize`.
+    capabilities: Value,
 }
 
 impl Server {
@@ -59,6 +61,7 @@ impl Server {
             ready: false,
             queued: Vec::new(),
             next_id: FIRST_REQUEST_ID,
+            capabilities: Value::Null,
         };
         server.write(&initialize(INITIALIZE_ID, root));
         Ok(server)
@@ -71,6 +74,27 @@ impl Server {
         } else {
             self.queued.push(message);
         }
+    }
+
+    /// True for a capability the server reported with anything but `false`. Before it has answered `initialize` nothing is supported yet.
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities
+            .get(capability)
+            .is_some_and(|value| *value != Value::Bool(false) && !value.is_null())
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// The characters after which the server wants to be asked for completions.
+    pub fn completion_triggers(&self) -> Vec<char> {
+        let triggers = self
+            .capabilities
+            .pointer("/completionProvider/triggerCharacters")
+            .and_then(Value::as_array);
+        let first = |value: &Value| value.as_str()?.chars().next();
+        triggers.into_iter().flatten().filter_map(first).collect()
     }
 
     /// Returns the id to build the next request with.
@@ -92,6 +116,10 @@ impl Server {
                 message.get("id") == Some(&json!(INITIALIZE_ID)) && message.get("method").is_none();
             if initialized {
                 self.ready = true;
+                self.capabilities = message
+                    .pointer("/result/capabilities")
+                    .cloned()
+                    .unwrap_or_default();
                 self.write(&notification("initialized", json!({})));
                 for queued in std::mem::take(&mut self.queued) {
                     self.write(&queued);

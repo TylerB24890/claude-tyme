@@ -10,5 +10,6 @@ pub mod lint;
 pub mod merge;
 pub mod open_file;
 pub mod project_tool;
+pub mod suggest;
 pub mod syntax;
 pub mod tree;

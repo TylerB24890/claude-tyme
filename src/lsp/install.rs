@@ -2,30 +2,54 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TYPESCRIPT: &str = "7.0.2";
-const ARM64_SHA512: &str = "828c336abf4cc12fda456a7a7f76b8294ab34630198ceb2618d08ce8b713817ba6f9d05f82c05530df8082f38209b82e5f289c93a2c986906ccf131e6c9f2cc8";
-const X64_SHA512: &str = "499f716489ea02936534673db345b5552b24b5848e7bd705a8d388aa63751acf129a48ca65816dd35ec6e15c0fc404889ce0ee01d6d35bbb1788551ff3ddd180";
+use super::Kind;
 
-/// Fetches the TypeScript server on first use and returns its program. The download is a pinned version, checked against a pinned checksum before anything runs.
-pub fn install(servers: &Path) -> Result<PathBuf, String> {
-    let (arch, checksum) = match std::env::consts::ARCH {
-        "aarch64" => ("arm64", ARM64_SHA512),
-        _ => ("x64", X64_SHA512),
+const TYPESCRIPT: &str = "7.0.2";
+const TYPESCRIPT_ARM64: &str = "828c336abf4cc12fda456a7a7f76b8294ab34630198ceb2618d08ce8b713817ba6f9d05f82c05530df8082f38209b82e5f289c93a2c986906ccf131e6c9f2cc8";
+const TYPESCRIPT_X64: &str = "499f716489ea02936534673db345b5552b24b5848e7bd705a8d388aa63751acf129a48ca65816dd35ec6e15c0fc404889ce0ee01d6d35bbb1788551ff3ddd180";
+const PHPANTOM: &str = "1.1.0";
+const PHPANTOM_ARM64: &str = "570dc29cbabff4129e9bb16704dd372c9104f3373db855d2642c0a8b096f1df6c2d446eaf6124115ce0f5b0e8d0ad07afae725073177c7043700a1ca60d75ec5";
+const PHPANTOM_X64: &str = "065e5e10f932c09451033432d00f06783161054d6c626b88eeedf4581579587a3c3bc0235a865a19a6ad0b6f970e969af548956323dac269be55d876e2505c74";
+
+/// Fetches a server on first use and returns its program. Each download is a pinned version, checked against a pinned SHA-512 before anything runs.
+pub fn install(kind: Kind, servers: &Path) -> Result<PathBuf, String> {
+    let arm = std::env::consts::ARCH == "aarch64";
+    let (name, program, url, checksum) = match (kind, arm) {
+        (Kind::TypeScript, true) => typescript("arm64", TYPESCRIPT_ARM64),
+        (Kind::TypeScript, false) => typescript("x64", TYPESCRIPT_X64),
+        (Kind::Php, true) => phpantom("aarch64", PHPANTOM_ARM64),
+        (Kind::Php, false) => phpantom("x86_64", PHPANTOM_X64),
     };
-    let home = servers.join(format!("typescript-{TYPESCRIPT}-{arch}"));
-    let program = home.join("package/lib/tsc");
+    let home = servers.join(&name);
+    let program = home.join(program);
     if program.is_file() {
         return Ok(program);
     }
     fs::create_dir_all(servers).map_err(|err| err.to_string())?;
-    let archive = servers.join(format!("typescript-{TYPESCRIPT}-{arch}.tgz"));
-    let url = format!(
-        "https://registry.npmjs.org/@typescript/typescript-darwin-{arch}/-/typescript-darwin-{arch}-{TYPESCRIPT}.tgz"
-    );
+    let archive = servers.join(format!("{name}.tgz"));
     fetch(&url, &archive, checksum)?;
     unpack(&archive, &home)?;
     let _ = fs::remove_file(&archive);
     Ok(program)
+}
+
+/// The folder name, the program inside the archive, the download address and its checksum.
+type Download = (String, &'static str, String, &'static str);
+
+fn typescript(arch: &str, checksum: &'static str) -> Download {
+    let url = format!(
+        "https://registry.npmjs.org/@typescript/typescript-darwin-{arch}/-/typescript-darwin-{arch}-{TYPESCRIPT}.tgz"
+    );
+    let name = format!("typescript-{TYPESCRIPT}-{arch}");
+    (name, "package/lib/tsc", url, checksum)
+}
+
+fn phpantom(arch: &str, checksum: &'static str) -> Download {
+    let url = format!(
+        "https://github.com/PHPantom-dev/phpantom_lsp/releases/download/{PHPANTOM}/phpantom_lsp-{arch}-apple-darwin.tar.gz"
+    );
+    let name = format!("phpantom-{PHPANTOM}-{arch}");
+    (name, "phpantom_lsp", url, checksum)
 }
 
 fn fetch(url: &str, file: &Path, checksum: &str) -> Result<(), String> {

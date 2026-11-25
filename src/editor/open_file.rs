@@ -5,11 +5,15 @@ use std::time::{Instant, SystemTime};
 
 use super::command::{self, Command};
 use super::diagnostics::{self, Diagnostic};
-use super::document::{Applied, Document};
+use super::document::{After, Edit, Kind};
+use super::document::{Applied, Document, Selection};
 use super::find::Find;
 use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
+use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
+use crate::lsp::protocol::Location;
+use crate::lsp::{Answer, Ask};
 
 pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
 
@@ -47,6 +51,16 @@ pub struct OpenFile {
     pub reveal: bool,
     /// Text an input method is still composing, shown at the cursor until it is committed.
     pub composing: String,
+    /// What the editor wants a language server to tell it, and the latest reply. The servers pick the question up and leave the answer here.
+    pub ask: Option<Ask>,
+    pub answer: Option<Answer>,
+    /// The characters after which the file's server wants to be asked for completions, once it has said.
+    pub triggers: Option<Vec<char>>,
+    pub suggestions: Option<Suggestions>,
+    /// What a server said about the symbol at a character offset, shown while the pointer stays on it.
+    pub hover: Option<(usize, String)>,
+    /// A definition in another file, waiting for the app to open it.
+    pub goto: Option<Location>,
     pub mode: ViewMode,
     pub notice: Notice,
     pub pending: Option<Backups>,
@@ -92,6 +106,12 @@ impl OpenFile {
             find: None,
             reveal: false,
             composing: String::new(),
+            ask: None,
+            answer: None,
+            triggers: None,
+            suggestions: None,
+            hover: None,
+            goto: None,
             diagnostics: Vec::new(),
             lint_due: true,
             edited: Instant::now(),
@@ -116,6 +136,66 @@ impl OpenFile {
         let applied = command::run(&mut self.doc, command, &self.path);
         self.reveal = true;
         self.absorb(&applied);
+    }
+
+    /// Types text at every cursor, and asks for completions when it is the kind of text that calls for them.
+    pub fn type_text(&mut self, text: String) {
+        let asks = asks_for_completions(&text, self.triggers.as_deref().unwrap_or_default());
+        let names = text.chars().all(super::suggest::is_word);
+        self.run(Command::Insert(text));
+        if asks && (self.suggestions.is_none() || !names) {
+            self.suggestions = None;
+            self.ask = Some(Ask::Completion(self.doc.primary().head));
+        }
+    }
+
+    /// Puts the chosen completion in place of what was typed of the word.
+    pub fn accept_suggestion(&mut self, index: usize) {
+        let head = self.doc.primary().head;
+        let chosen = self
+            .suggestions
+            .take()
+            .and_then(|suggestions| suggestions.accept(self.doc.rope(), head, index));
+        if let Some((range, text)) = chosen {
+            let applied = self
+                .doc
+                .edit(Kind::Other, vec![Edit { range, text }], After::Carets);
+            self.reveal = true;
+            self.absorb(&applied);
+        }
+    }
+
+    /// Takes what a language server answered and turns it into what the editor shows.
+    pub fn take_answer(&mut self) {
+        let head = self.doc.primary().head;
+        match self.answer.take() {
+            Some(Answer::Completion { at, items }) if at <= head => {
+                let suggestions = Suggestions::new(self.doc.rope(), at, items);
+                let fits = |s: &Suggestions| s.matching(self.doc.rope(), head).is_some();
+                self.suggestions = suggestions.filter(fits);
+            }
+            Some(Answer::Hover { at, text }) => self.hover = Some((at, text)),
+            Some(Answer::Definition(found)) => {
+                let Some(location) = found.into_iter().next() else {
+                    return;
+                };
+                if location.path == self.path {
+                    self.go_to(location.line, location.column);
+                } else {
+                    self.goto = Some(location);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Moves the cursor to a line and UTF-16 column and scrolls there.
+    pub fn go_to(&mut self, line: usize, column: usize) {
+        let rope = self.doc.rope();
+        let line = line.min(rope.len_lines() - 1);
+        let at = diagnostics::char_index(rope, line, column);
+        self.doc.set_selections(vec![Selection::caret(at)]);
+        self.reveal = true;
     }
 
     pub fn set_text(&mut self, text: &str) {

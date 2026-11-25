@@ -15,6 +15,8 @@ use crate::editor::find::Find;
 use crate::editor::folds::{Rows, can_fold};
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
+use crate::editor::suggest::is_word;
+use crate::lsp::Ask;
 use crate::render::theme::{
     self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING, WINDOW,
 };
@@ -25,6 +27,10 @@ const TEXT_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
 const CARET_WIDTH: f32 = 1.5;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
+const SUGGESTION_ROWS: usize = 8;
+const SUGGESTION_WIDTH: f32 = 420.0;
+const HOVER_DELAY: f64 = 0.4;
+const HOVER_WIDTH: f32 = 520.0;
 
 /// Where things are on screen this frame.
 struct Layout {
@@ -66,8 +72,15 @@ pub fn show(
     let page = ui
         .data(|data| data.get_temp(page_id))
         .unwrap_or(DEFAULT_PAGE_LINES);
+    file.take_answer();
     if editable && ui.memory(|memory| memory.has_focus(id)) {
         keyboard(ui, id, file, page);
+    }
+    let head = file.doc.primary().head;
+    let open =
+        |list: &crate::editor::suggest::Suggestions| list.matching(file.doc.rope(), head).is_some();
+    if !file.suggestions.as_ref().is_some_and(open) {
+        file.suggestions = None;
     }
     let ctx = ui.ctx().clone();
     file.syntax
@@ -111,10 +124,14 @@ pub fn show(
             });
             if editable {
                 pointer(ui, file, &layout, &response);
+                hover(ui, id, file, &layout, &response);
             }
             let first = layout.row_at(rect.min.y + viewport.min.y);
             let last = layout.row_at(rect.min.y + viewport.max.y) + 1;
             paint(ui, id, file, &layout, first..last.min(layout.rows.count()));
+            if let Some(chosen) = suggestions(ui, id, file, &layout) {
+                file.accept_suggestion(chosen);
+            }
             if std::mem::take(&mut file.reveal) {
                 let caret = caret_rect(ui, file, &layout, file.doc.primary().head);
                 let margin = egui::vec2(digit * 4.0, row_height);
@@ -147,7 +164,7 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
     let events = ui.input(|input| input.events.clone());
     for event in events {
         match event {
-            Event::Text(text) => file.run(Command::Insert(text)),
+            Event::Text(text) => file.type_text(text),
             Event::Paste(text) => file.run(Command::Paste(text)),
             Event::Copy => {
                 copy(ui, file);
@@ -170,7 +187,12 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
                 modifiers,
                 ..
             } => {
-                if modifiers.command && key == Key::F {
+                if suggestion_key(file, key, modifiers) {
+                    continue;
+                }
+                if key == Key::F12 {
+                    file.ask = Some(Ask::Definition(file.doc.primary().head));
+                } else if modifiers.command && key == Key::F {
                     open_find(file);
                     ui.data_mut(|data| data.insert_temp(find_field_id(id), ()));
                 } else if modifiers.command && key == Key::G {
@@ -187,6 +209,28 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
             _ => {}
         }
     }
+}
+
+/// While the completion list is open it takes the keys that move through it, accept from it and close it. Returns true when it took the key.
+fn suggestion_key(file: &mut OpenFile, key: Key, modifiers: Modifiers) -> bool {
+    let Some(list) = &mut file.suggestions else {
+        return false;
+    };
+    if modifiers.any() {
+        return false;
+    }
+    let head = file.doc.primary().head;
+    match key {
+        Key::ArrowDown => list.step(file.doc.rope(), head, 1),
+        Key::ArrowUp => list.step(file.doc.rope(), head, -1),
+        Key::Enter | Key::Tab => {
+            let selected = list.selected;
+            file.accept_suggestion(selected);
+        }
+        Key::Escape => file.suggestions = None,
+        _ => return false,
+    }
+    true
 }
 
 /// Returns false when nothing is selected, in which case the clipboard is left alone.
@@ -336,7 +380,10 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
         selections = vec![Selection::new(word.start, word.end)];
     } else if pressed {
         response.request_focus();
-        if modifiers.alt {
+        if modifiers.command {
+            selections = vec![Selection::caret(at)];
+            file.ask = Some(Ask::Definition(at));
+        } else if modifiers.alt {
             selections.push(Selection::caret(at));
         } else if modifiers.shift {
             let anchor = file.doc.primary().anchor;
@@ -352,6 +399,120 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
         return;
     }
     file.doc.set_selections(selections);
+}
+
+/// The character under a point in the text area, or None over the gutter.
+fn index_at(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> Option<usize> {
+    if position.x < layout.gutter_left + layout.gutter_width {
+        return None;
+    }
+    let rope = file.doc.rope();
+    let row = layout.row_at(position.y);
+    if row >= layout.rows.count() {
+        return None;
+    }
+    let line = layout.rows.line_at(row);
+    let galley = line_galley(ui, file, layout, line);
+    let x = position.x - layout.text_left();
+    if x < 0.0 || x > galley.size().x {
+        return None;
+    }
+    let column = galley.cursor_from_pos(egui::vec2(x, 0.0)).index.0;
+    Some(rope.line_to_char(line) + column.min(line_len(rope, line)))
+}
+
+/// Asks about the name under the pointer once it has rested there, and shows the answer while it stays on that name.
+fn hover(
+    ui: &egui::Ui,
+    id: egui::Id,
+    file: &mut OpenFile,
+    layout: &Layout,
+    response: &egui::Response,
+) {
+    let rested = id.with("hover");
+    let pointer = response.hover_pos().filter(|_| !response.dragged());
+    let rope = file.doc.rope();
+    let word = pointer
+        .and_then(|pointer| index_at(ui, file, layout, pointer))
+        .filter(|at| rope.get_char(*at).is_some_and(is_word))
+        .map(|at| word_at(rope, at));
+    let Some((word, pointer)) = word.zip(pointer) else {
+        file.hover = None;
+        ui.data_mut(|data| data.remove_temp::<(usize, f64, bool)>(rested));
+        return;
+    };
+    let now = ui.input(|input| input.time);
+    let known: Option<(usize, f64, bool)> = ui.data(|data| data.get_temp(rested));
+    let (since, asked) = match known {
+        Some((start, since, asked)) if start == word.start => (since, asked),
+        _ => {
+            file.hover = None;
+            (now, false)
+        }
+    };
+    let waited = now - since;
+    let ask = !asked && waited >= HOVER_DELAY && file.ask.is_none();
+    if ask {
+        file.ask = Some(Ask::Hover(word.start));
+    } else if !asked {
+        let left = (HOVER_DELAY - waited).max(0.0);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    ui.data_mut(|data| data.insert_temp(rested, (word.start, since, asked || ask)));
+    let Some((at, text)) = &file.hover else {
+        return;
+    };
+    if !word.contains(at) {
+        return;
+    }
+    egui::Area::new(rested)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pointer + egui::vec2(12.0, layout.row_height))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(HOVER_WIDTH);
+                ui.label(egui::RichText::new(text).font(layout.font.clone()));
+            });
+        });
+}
+
+/// Draws the completion list under the cursor. Returns the index of an item that was clicked.
+fn suggestions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout) -> Option<usize> {
+    let list = file.suggestions.as_ref()?;
+    let head = file.doc.primary().head;
+    let matching = list.matching(file.doc.rope(), head)?;
+    let selected = list.selected.min(matching.len() - 1);
+    let first = selected.saturating_sub(SUGGESTION_ROWS - 1);
+    let caret = caret_rect(ui, file, layout, head);
+    let mut clicked = None;
+    egui::Area::new(id.with("suggestions"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(caret.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(SUGGESTION_WIDTH);
+                let shown = matching
+                    .iter()
+                    .enumerate()
+                    .skip(first)
+                    .take(SUGGESTION_ROWS);
+                for (index, item) in shown {
+                    let label = egui::RichText::new(&item.label).font(layout.font.clone());
+                    let row = ui.horizontal(|ui| {
+                        let row = ui.selectable_label(index == selected, label);
+                        let detail = egui::RichText::new(&item.detail).color(STATUS_COLOR);
+                        ui.add(egui::Label::new(detail).truncate());
+                        row
+                    });
+                    if row.inner.clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        });
+    clicked
 }
 
 fn menu(ui: &mut egui::Ui, file: &mut OpenFile) {

@@ -630,6 +630,7 @@ impl eframe::App for App {
                         });
                 }
                 let mut close_shown = None;
+                let mut goto = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
                     if pressed_in(panel) || self.renaming.is_some() || self.picker.is_open() {
                         tab.set_pane_focused(false);
@@ -651,10 +652,18 @@ impl eframe::App for App {
                                     close_shown = Some(tab.files().shown);
                                 }
                             });
+                        goto = tab.take_goto();
                     }
                 }
                 if let Some(index) = close_shown {
                     self.request_close_file(self.active, index);
+                }
+                if let Some(location) = goto
+                    && self.open_path(location.path, false).is_some()
+                    && let Some(tab) = self.tabs.get_mut(&self.active)
+                    && let Some(file) = tab.files_mut().shown_mut()
+                {
+                    file.go_to(location.line, location.column);
                 }
                 let strip = egui::Panel::bottom("strip")
                     .resizable(false)

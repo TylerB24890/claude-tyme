@@ -75,7 +75,11 @@ pub fn initialize(id: u64, root: &Path) -> Value {
                 "general": { "positionEncodings": ["utf-16"] },
                 "textDocument": {
                     "synchronization": { "didSave": false },
-                    "diagnostic": { "dynamicRegistration": false }
+                    "publishDiagnostics": { "relatedInformation": false },
+                    "diagnostic": { "dynamicRegistration": false },
+                    "completion": { "completionItem": { "snippetSupport": false } },
+                    "hover": { "contentFormat": ["plaintext", "markdown"] },
+                    "definition": { "linkSupport": false }
                 }
             }
         }),
@@ -113,13 +117,114 @@ pub fn did_close(path: &Path) -> Value {
     )
 }
 
-/// The TypeScript server never sends a file's problems by itself. They are asked for after each change.
+/// Some servers never send a file's problems by themselves. They are asked for after each change.
 pub fn diagnostic_request(id: u64, path: &Path) -> Value {
     request(
         id,
         "textDocument/diagnostic",
         json!({ "textDocument": { "uri": file_uri(path) } }),
     )
+}
+
+/// A request about one place in a document: `textDocument/completion`, `hover` or `definition`. The column is in UTF-16 units.
+pub fn position_request(id: u64, method: &str, path: &Path, line: usize, column: usize) -> Value {
+    request(
+        id,
+        method,
+        json!({
+            "textDocument": { "uri": file_uri(path) },
+            "position": { "line": line, "character": column }
+        }),
+    )
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Completion {
+    pub label: String,
+    /// What the server says about the item, such as its type or where it comes from.
+    pub detail: String,
+    pub insert: String,
+}
+
+/// Reads a completion answer, in the order the server ranks the items.
+pub fn completions(response: &Value) -> Vec<Completion> {
+    let result = response.get("result");
+    let items = result
+        .and_then(|result| result.get("items").or(Some(result)))
+        .and_then(Value::as_array);
+    fn text<'a>(item: &'a Value, pointer: &str) -> Option<&'a str> {
+        item.pointer(pointer).and_then(Value::as_str)
+    }
+    let mut ranked: Vec<(&str, Completion)> = items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let label = text(item, "/label")?;
+            let insert = text(item, "/textEdit/newText").or(text(item, "/insertText"));
+            let detail = text(item, "/detail").or(text(item, "/labelDetails/description"));
+            let completion = Completion {
+                label: label.to_owned(),
+                detail: detail.unwrap_or_default().to_owned(),
+                insert: insert.unwrap_or(label).to_owned(),
+            };
+            Some((text(item, "/sortText").unwrap_or(label), completion))
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(b.0));
+    ranked
+        .into_iter()
+        .map(|(_, completion)| completion)
+        .collect()
+}
+
+/// Reads a hover answer as plain text. Servers send a string, a marked-up value, or a list of either.
+pub fn hover_text(response: &Value) -> Option<String> {
+    fn text(contents: &Value) -> Option<String> {
+        match contents {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(parts) => {
+                let parts: Vec<String> = parts.iter().filter_map(text).collect();
+                Some(parts.join("\n\n"))
+            }
+            _ => contents.get("value")?.as_str().map(str::to_owned),
+        }
+    }
+    let shown = text(response.pointer("/result/contents")?)?;
+    let shown: Vec<&str> = shown
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("```"))
+        .collect();
+    let shown = shown.join("\n").trim().to_owned();
+    (!shown.is_empty()).then_some(shown)
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Location {
+    pub path: PathBuf,
+    pub line: usize,
+    /// In UTF-16 units.
+    pub column: usize,
+}
+
+/// Reads a definition answer: one location, a list of them, or a list of links.
+pub fn locations(response: &Value) -> Vec<Location> {
+    let result = response.get("result");
+    let one = result.filter(|result| result.is_object()).into_iter();
+    let many = result.and_then(Value::as_array).into_iter().flatten();
+    let number = |value: &Value, pointer: &str| value.pointer(pointer)?.as_u64();
+    one.chain(many)
+        .filter_map(|found| {
+            let uri = found.get("uri").or(found.get("targetUri"))?.as_str()?;
+            let start = found
+                .pointer("/range/start")
+                .or(found.pointer("/targetSelectionRange/start"))?;
+            Some(Location {
+                path: uri_path(uri)?,
+                line: number(start, "/line")? as usize,
+                column: number(start, "/character")? as usize,
+            })
+        })
+        .collect()
 }
 
 /// The server stalls until each of its own requests is answered. None of them need a real answer from this client.
@@ -129,16 +234,32 @@ pub fn reply(request: &Value) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": null }))
 }
 
-/// Reads the answer to a diagnostic request. Hints are left out: the server uses them for faded unused code, not for problems.
+/// Reads the answer to a diagnostic request.
 pub fn diagnostics(response: &Value, source: &'static str) -> Option<Vec<Diagnostic>> {
+    Some(problems(response.pointer("/result/items")?, source))
+}
+
+/// Reads problems a server sent without being asked, with the file they are for.
+pub fn published(message: &Value, source: &'static str) -> Option<(PathBuf, Vec<Diagnostic>)> {
+    if message.get("method")?.as_str()? != "textDocument/publishDiagnostics" {
+        return None;
+    }
+    let path = uri_path(message.pointer("/params/uri")?.as_str()?)?;
+    Some((
+        path,
+        problems(message.pointer("/params/diagnostics")?, source),
+    ))
+}
+
+/// Hints are left out: servers use them for faded unused code, not for problems.
+fn problems(items: &Value, source: &'static str) -> Vec<Diagnostic> {
     let number = |value: &Value, pointer: &str| {
         value
             .pointer(pointer)
             .and_then(Value::as_u64)
             .map(|number| number as usize)
     };
-    let items = response.pointer("/result/items")?.as_array()?;
-    let found = items.iter().filter_map(|entry| {
+    let found = items.as_array().into_iter().flatten().filter_map(|entry| {
         let severity = match number(entry, "/severity") {
             Some(1) | None => Severity::Error,
             Some(2 | 3) => Severity::Warning,
@@ -155,10 +276,10 @@ pub fn diagnostics(response: &Value, source: &'static str) -> Option<Vec<Diagnos
             severity,
             line,
             columns: Some(start..end.max(start + 1)),
-            message: entry.get("message")?.as_str()?.to_owned(),
+            message: entry.get("message")?.as_str()?.trim().to_owned(),
         })
     });
-    Some(found.collect())
+    found.collect()
 }
 
 #[cfg(test)]
@@ -220,5 +341,70 @@ mod tests {
         assert_eq!(found[1].columns, Some(0..usize::MAX));
         assert_eq!(found[1].severity, Severity::Warning);
         assert!(diagnostics(&json!({ "id": 3, "error": { "code": -32601 } }), "ts").is_none());
+    }
+
+    #[test]
+    fn pushed_problems_come_with_their_file() {
+        let message = notification(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": "file:///p/a%20b.php", "version": 2, "diagnostics": [
+                { "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 4 } }, "message": "\nParse error\n" }
+            ] }),
+        );
+        let (path, found) = published(&message, "php").unwrap();
+        assert_eq!(path, Path::new("/p/a b.php"));
+        assert_eq!(
+            (found[0].message.as_str(), found[0].severity),
+            ("Parse error", Severity::Error)
+        );
+        assert!(published(&notification("window/logMessage", json!({})), "php").is_none());
+    }
+
+    #[test]
+    fn completion_answers_are_read_in_ranked_order() {
+        let list = json!({ "id": 4, "result": { "isIncomplete": false, "items": [
+            { "label": "zeta", "sortText": "2", "detail": "const zeta: 1" },
+            { "label": "alpha()", "sortText": "1", "insertText": "alpha", "labelDetails": { "description": "./a" } },
+            { "label": "beta", "sortText": "1b", "textEdit": { "newText": "beta_edit", "range": {} } }
+        ] } });
+        let found = completions(&list);
+        let labels: Vec<&str> = found.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["alpha()", "beta", "zeta"]);
+        assert_eq!(
+            (found[0].insert.as_str(), found[0].detail.as_str()),
+            ("alpha", "./a")
+        );
+        assert_eq!(found[1].insert, "beta_edit");
+        assert_eq!(found[2].insert, "zeta");
+        let bare = json!({ "id": 4, "result": [{ "label": "x" }] });
+        assert_eq!(completions(&bare).len(), 1);
+        assert!(completions(&json!({ "id": 4, "result": null })).is_empty());
+        assert!(completions(&json!({ "id": 4, "error": {} })).is_empty());
+    }
+
+    #[test]
+    fn hover_answers_become_plain_text() {
+        let marked = json!({ "result": { "contents": { "kind": "markdown", "value": "```ts\nconst a: number\n```\nA number." } } });
+        assert_eq!(hover_text(&marked).unwrap(), "const a: number\nA number.");
+        let parts = json!({ "result": { "contents": ["plain", { "language": "php", "value": "function a()" }] } });
+        assert_eq!(hover_text(&parts).unwrap(), "plain\n\nfunction a()");
+        assert_eq!(hover_text(&json!({ "result": null })), None);
+        assert_eq!(hover_text(&json!({ "result": { "contents": "" } })), None);
+    }
+
+    #[test]
+    fn definition_answers_become_locations() {
+        let range =
+            json!({ "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 9 } });
+        let one = json!({ "result": { "uri": "file:///p/a.ts", "range": range } });
+        let expected = Location {
+            path: "/p/a.ts".into(),
+            line: 3,
+            column: 6,
+        };
+        assert_eq!(locations(&one), std::slice::from_ref(&expected));
+        let many = json!({ "result": [{ "uri": "file:///p/a.ts", "range": range }, { "targetUri": "file:///p/a.ts", "targetSelectionRange": range }] });
+        assert_eq!(locations(&many), [expected.clone(), expected]);
+        assert!(locations(&json!({ "result": null })).is_empty());
     }
 }
