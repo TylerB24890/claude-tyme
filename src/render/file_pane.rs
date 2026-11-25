@@ -1,9 +1,12 @@
-use eframe::egui::{self, Align, Button, EventFilter, FontId, Layout, ScrollArea, Sense, TextEdit};
+use eframe::egui::text_edit::TextEditOutput;
+use eframe::egui::{
+    self, Align, Align2, Button, EventFilter, FontId, Layout, Margin, ScrollArea, Sense, TextEdit,
+};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
-use crate::render::theme::ERROR;
+use crate::render::theme::{ERROR, STATUS_COLOR, TEXT};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
     tab: true,
@@ -11,6 +14,7 @@ const HOLD_FOCUS: EventFilter = EventFilter {
     vertical_arrows: true,
     escape: true,
 };
+const GUTTER_GAP: f32 = 12.0;
 
 pub enum PaneAction {
     None,
@@ -67,18 +71,26 @@ pub fn show(
                 }
                 ui.fonts_mut(|f| f.layout_job(job))
             };
+            let lines = file.text.matches('\n').count() + 1;
+            let digit = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+            let gutter = lines.to_string().len() as f32 * digit + GUTTER_GAP;
             ScrollArea::vertical()
                 .id_salt((id, "markdown"))
                 .show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut file.text)
-                            .id(id)
-                            .interactive(editable)
-                            .font(font.clone())
-                            .layouter(&mut layouter)
-                            .event_filter(HOLD_FOCUS)
-                            .desired_width(f32::INFINITY),
-                    )
+                    let output = TextEdit::multiline(&mut file.text)
+                        .id(id)
+                        .interactive(editable)
+                        .font(font.clone())
+                        .layouter(&mut layouter)
+                        .event_filter(HOLD_FOCUS)
+                        .margin(Margin {
+                            left: gutter as i8,
+                            ..Margin::symmetric(4, 2)
+                        })
+                        .desired_width(f32::INFINITY)
+                        .show(ui);
+                    line_numbers(ui, &output, font.clone());
+                    output.response.response
                 })
                 .inner
         }
@@ -91,6 +103,42 @@ pub fn show(
         response.request_focus();
     }
     if close { PaneAction::Close } else { action }
+}
+
+fn line_numbers(ui: &egui::Ui, output: &TextEditOutput, font: FontId) {
+    let rows = &output.galley.rows;
+    let line_of = |row: usize| {
+        let above = rows[..row].iter().filter(|row| row.ends_with_newline);
+        above.count() + 1
+    };
+    let current = output
+        .cursor_range
+        .map(|range| line_of(output.galley.layout_from_cursor(range.primary).row));
+    let visible = ui.clip_rect().y_range();
+    let right = output.galley_pos.x - GUTTER_GAP;
+    let mut line = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 && !rows[index - 1].ends_with_newline {
+            continue;
+        }
+        line += 1;
+        let top = output.galley_pos.y + row.pos.y;
+        if !visible.intersects((top..=top + row.row.size.y).into()) {
+            continue;
+        }
+        let color = if current == Some(line) {
+            TEXT
+        } else {
+            STATUS_COLOR
+        };
+        ui.painter().text(
+            egui::pos2(right, top),
+            Align2::RIGHT_TOP,
+            line,
+            font.clone(),
+            color,
+        );
+    }
 }
 
 fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
