@@ -44,6 +44,7 @@ pub enum Shortcut {
     CloseTab,
     OpenPicker,
     ToggleTree,
+    ToggleServers,
     Quit,
     Save,
     SwitchTo(usize),

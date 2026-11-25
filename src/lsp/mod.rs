@@ -52,6 +52,13 @@ impl Kind {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::TypeScript => "TypeScript",
+            Kind::Php => "PHP",
+        }
+    }
+
     fn arguments(self) -> &'static [&'static str] {
         match self {
             Kind::TypeScript => &["--lsp", "--stdio"],
@@ -90,6 +97,17 @@ pub enum Answer {
     Actions(Vec<Action>),
     /// Changes to make, possibly across several files.
     Edits(FileEdits),
+}
+
+/// One server as the server panel lists it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Status {
+    pub kind: Kind,
+    pub root: PathBuf,
+    /// What it is doing, in words.
+    pub state: String,
+    /// The process, once there is one.
+    pub pid: Option<u32>,
 }
 
 type Install = fn(Kind, &Path) -> Result<PathBuf, String>;
@@ -146,6 +164,43 @@ impl LanguageServers {
             news: Vec::new(),
             seen: HashSet::new(),
         }
+    }
+
+    pub fn statuses(&self) -> Vec<Status> {
+        let mut statuses: Vec<Status> = self
+            .slots
+            .iter()
+            .map(|((kind, root), slot)| {
+                let (state, pid) = match slot {
+                    Slot::Installing(..) => ("Downloading".to_owned(), None),
+                    Slot::Failed(reason) => (format!("Failed: {reason}"), None),
+                    Slot::Running(running) if !running.server.ready() => {
+                        ("Starting".to_owned(), Some(running.server.pid()))
+                    }
+                    Slot::Running(running) => {
+                        let open = running.documents.len();
+                        let files = if open == 1 { "file" } else { "files" };
+                        (
+                            format!("Running, {open} {files} open"),
+                            Some(running.server.pid()),
+                        )
+                    }
+                };
+                Status {
+                    kind: *kind,
+                    root: root.clone(),
+                    state,
+                    pid,
+                }
+            })
+            .collect();
+        statuses.sort_by(|a, b| (a.kind.name(), &a.root).cmp(&(b.kind.name(), &b.root)));
+        statuses
+    }
+
+    /// Stops a server. It starts again on the next frame if one of its files is still open, which also retries a failed download.
+    pub fn restart(&mut self, kind: Kind, root: &Path) {
+        self.slots.remove(&(kind, root.to_path_buf()));
     }
 
     /// Call once per frame before `sync`: collects what the servers sent and starts the ones that finished installing.
@@ -608,27 +663,51 @@ while (sysread(STDIN, my $chunk, 65536)) {
         assert!(files[1].diagnostics.is_empty());
         assert_eq!(files[0].triggers.as_deref(), Some(&['.', '>'][..]));
 
+        let listed = servers.statuses();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].kind, listed[0].root.as_path()),
+            (Kind::TypeScript, dir.as_path())
+        );
+        assert_eq!(listed[0].state, "Running, 1 file open");
+        assert!(listed[0].pid.is_some());
+        servers.restart(Kind::TypeScript, &dir);
+        assert!(servers.statuses().is_empty());
+        files[0].diagnostics.clear();
+        frames(&mut servers, &mut files, |files| {
+            !files[0].diagnostics.is_empty()
+        });
+        assert_ne!(servers.statuses()[0].pid, listed[0].pid);
+
         files.remove(0);
         frames(&mut servers, &mut files, |_| true);
         drop(servers);
-        let sent = received(&dir, "\"exit\"");
-        let order: Vec<usize> = [
+        let started = Instant::now();
+        let sent = loop {
+            let sent = received(&dir, "\"exit\"");
+            if sent.matches("\"exit\"").count() == 2 || started.elapsed() > Duration::from_secs(5) {
+                break sent;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let at = |part: &str, last: bool| {
+            let found = if last {
+                sent.rfind(part)
+            } else {
+                sent.find(part)
+            };
+            found.unwrap_or_else(|| panic!("{part} missing in {sent}"))
+        };
+        let opening = [
             "\"initialize\"",
             "\"initialized\"",
             "textDocument/didOpen",
             "textDocument/diagnostic",
-            "\"id\":\"ts1\",\"jsonrpc\":\"2.0\",\"result\":null",
-            "textDocument/didClose",
-            "\"shutdown\"",
-            "\"exit\"",
-        ]
-        .iter()
-        .map(|part| {
-            sent.find(part)
-                .unwrap_or_else(|| panic!("{part} missing in {sent}"))
-        })
-        .collect();
-        assert!(order[..4].is_sorted() && order[5..].is_sorted());
+        ];
+        assert!(opening.map(|part| at(part, false)).is_sorted());
+        let closing = ["textDocument/didClose", "\"shutdown\"", "\"exit\""];
+        assert!(closing.map(|part| at(part, true)).is_sorted());
+        at("\"id\":\"ts1\",\"jsonrpc\":\"2.0\",\"result\":null", false);
         assert!(sent.contains(r#"{"id":"r1","jsonrpc":"2.0","result":null}"#));
         assert!(sent.matches("textDocument/diagnostic").count() >= 2);
         assert!(!sent.contains("notes.txt"));

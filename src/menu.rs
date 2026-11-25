@@ -16,6 +16,7 @@ pub struct AppMenu {
 
 struct MenuIds {
     toggle_tree: MenuId,
+    toggle_servers: MenuId,
     quit: MenuId,
 }
 
@@ -23,6 +24,8 @@ impl MenuIds {
     fn shortcut(&self, id: &MenuId) -> Option<Shortcut> {
         if *id == self.toggle_tree {
             Some(Shortcut::ToggleTree)
+        } else if *id == self.toggle_servers {
+            Some(Shortcut::ToggleServers)
         } else if *id == self.quit {
             Some(Shortcut::Quit)
         } else {
@@ -38,6 +41,7 @@ impl AppMenu {
             true,
             Some(Accelerator::new(Modifiers::META, Code::KeyE)),
         );
+        let toggle_servers = MenuItem::new("Language Servers", true, None);
         let quit = MenuItem::new(
             format!("Quit {APP_NAME}"),
             true,
@@ -58,7 +62,7 @@ impl AppMenu {
                 &quit,
             ],
         )?;
-        let view_menu = Submenu::with_items("View", true, &[&toggle_tree])?;
+        let view_menu = Submenu::with_items("View", true, &[&toggle_tree, &toggle_servers])?;
         let menu = Menu::with_items(&[&app_menu, &view_menu])?;
         menu.init_for_nsapp();
 
@@ -72,6 +76,7 @@ impl AppMenu {
             _menu: menu,
             ids: MenuIds {
                 toggle_tree: toggle_tree.id().clone(),
+                toggle_servers: toggle_servers.id().clone(),
                 quit: quit.id().clone(),
             },
             events,
@@ -94,8 +99,13 @@ mod tests {
     fn menu_clicks_map_to_their_shortcuts() {
         let ids = MenuIds {
             toggle_tree: MenuId::new("tree"),
+            toggle_servers: MenuId::new("servers"),
             quit: MenuId::new("quit"),
         };
+        assert_eq!(
+            ids.shortcut(&MenuId::new("servers")),
+            Some(Shortcut::ToggleServers)
+        );
         assert_eq!(
             ids.shortcut(&MenuId::new("tree")),
             Some(Shortcut::ToggleTree)

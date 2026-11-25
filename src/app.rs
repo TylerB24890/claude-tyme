@@ -16,6 +16,7 @@ use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
+use crate::render::server_panel::ServerPanel;
 use crate::render::sidebar::{self, Panels, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::selection::Selection;
@@ -57,6 +58,7 @@ pub struct App {
     show_tree: bool,
     trees: HashMap<PathBuf, FileTree>,
     languages: LanguageServers,
+    server_panel: ServerPanel,
     open_error: Option<String>,
     open_error_at: Instant,
     menu: AppMenu,
@@ -100,6 +102,7 @@ impl App {
             show_tree: false,
             trees: HashMap::new(),
             languages,
+            server_panel: ServerPanel::default(),
             open_error: None,
             open_error_at: Instant::now(),
             menu: AppMenu::install(&cc.egui_ctx).map_err(std::io::Error::other)?,
@@ -235,6 +238,7 @@ impl App {
                 }
             }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
+            Shortcut::ToggleServers => self.server_panel.open = !self.server_panel.open,
             Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -468,6 +472,7 @@ impl eframe::App for App {
             tab.sync_languages(&ctx, &mut self.languages);
         }
         self.languages.end(&ctx);
+        self.server_panel.show(&ctx, &mut self.languages);
         if ctx.input(|i| i.focused)
             && let Some(tab) = self.tabs.get_mut(&self.active)
         {

@@ -18,6 +18,7 @@ const EXIT_POLLS: usize = 20;
 
 pub struct Server {
     child: Option<Child>,
+    pid: u32,
     stdin: ChildStdin,
     incoming: Receiver<Value>,
     ready: bool,
@@ -55,6 +56,7 @@ impl Server {
             wake();
         });
         let mut server = Server {
+            pid: child.id(),
             child: Some(child),
             stdin,
             incoming,
@@ -87,6 +89,10 @@ impl Server {
     pub fn takes_ranges(&self) -> bool {
         let sync = &self.capabilities["textDocumentSync"];
         sync.get("change").unwrap_or(sync).as_u64() == Some(2)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     pub fn ready(&self) -> bool {
