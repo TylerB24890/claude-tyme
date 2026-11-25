@@ -59,6 +59,14 @@ pub fn show(
         }
         ViewMode::Markdown => {
             let editable = file.notice != Notice::Merging;
+            let highlight = &mut file.highlight;
+            let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                let job = highlight.layout(buffer.as_str(), font.clone(), wrap_width);
+                if highlight.pending() {
+                    ui.ctx().request_repaint();
+                }
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
             ScrollArea::vertical()
                 .id_salt((id, "markdown"))
                 .show(ui, |ui| {
@@ -66,7 +74,8 @@ pub fn show(
                         TextEdit::multiline(&mut file.text)
                             .id(id)
                             .interactive(editable)
-                            .font(font)
+                            .font(font.clone())
+                            .layouter(&mut layouter)
                             .event_filter(HOLD_FOCUS)
                             .desired_width(f32::INFINITY),
                     )

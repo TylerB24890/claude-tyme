@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::merge::{self, Backups, Merge};
+use super::syntax::Highlight;
 
 pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
 
@@ -39,6 +40,7 @@ pub struct OpenFile {
     pub pending: Option<Backups>,
     /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
     pub preview: bool,
+    pub highlight: Highlight,
     base: String,
     modified: Option<SystemTime>,
 }
@@ -66,6 +68,7 @@ impl OpenFile {
             ViewMode::Markdown
         };
         Ok(OpenFile {
+            highlight: Highlight::for_file(&path, &text),
             path,
             label,
             base: text.clone(),
