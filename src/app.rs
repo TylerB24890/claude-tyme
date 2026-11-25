@@ -220,7 +220,7 @@ impl App {
             }
             Shortcut::Save => {
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
-                    tab.save_shown();
+                    tab.save_shown(ctx);
                 }
             }
             Shortcut::OpenPicker => {

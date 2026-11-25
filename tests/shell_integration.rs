@@ -168,6 +168,14 @@ fn submit_replaces_typed_ahead_text() {
 }
 
 #[test]
+fn path_file_holds_the_shell_path() {
+    let shell = TestShell::start("path", "");
+    let path = std::fs::read_to_string(shell.paths.session_dir.join("path")).unwrap();
+    assert!(path.split(':').any(|dir| dir == "/bin"));
+    assert!(path.ends_with('\n') && path.lines().count() == 1);
+}
+
+#[test]
 fn names_file_lists_builtins_and_commands() {
     let shell = TestShell::start("names", "");
     let names = load_names(&shell.paths.session_dir.join("names"));

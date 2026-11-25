@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use eframe::egui;
 use egui_commonmark::CommonMarkCache;
 
 use crate::activity::Activity;
+use crate::editor::format::Formatter;
 use crate::editor::merge::{self, claude_command, merge_prompt, merge_succeeded};
 use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome};
 use crate::git::{RepoInfo, repo_info};
@@ -47,6 +49,12 @@ struct ClaudeMerge {
     exited_ok: Receiver<bool>,
 }
 
+struct Format {
+    path: PathBuf,
+    before: String,
+    formatted: Receiver<Result<String, String>>,
+}
+
 pub enum TabEvent {
     Exit,
     Title(String),
@@ -77,6 +85,8 @@ pub struct Tab {
     submit_pending: bool,
     pasted_images: usize,
     names: HashSet<String>,
+    /// The shell's PATH, so project tools run the way they would at the prompt even when the app was opened from Finder.
+    tool_path: Option<OsString>,
     cwd: PathBuf,
     home: PathBuf,
     repo: Option<RepoInfo>,
@@ -85,6 +95,7 @@ pub struct Tab {
     pane_focused: bool,
     merges: usize,
     claude_merges: Vec<ClaudeMerge>,
+    formats: Vec<Format>,
     last_check: Option<Instant>,
 }
 
@@ -126,6 +137,7 @@ impl Tab {
             submit_pending: false,
             pasted_images: 0,
             names: HashSet::new(),
+            tool_path: None,
             cwd: dir.to_path_buf(),
             home: home.to_path_buf(),
             repo: repo_info(dir),
@@ -134,6 +146,7 @@ impl Tab {
             pane_focused: false,
             merges: 0,
             claude_merges: Vec::new(),
+            formats: Vec::new(),
             last_check: None,
         })
     }
@@ -169,6 +182,7 @@ impl Tab {
             match &signal {
                 Signal::Prompt => {
                     self.names = load_names(&self.paths.session_dir.join("names"));
+                    self.tool_path = load_path(&self.paths.session_dir.join("path"));
                     self.launching = false;
                 }
                 Signal::Cwd(path) => self.cwd = path.clone(),
@@ -222,6 +236,7 @@ impl Tab {
         }
         self.check_files(ctx);
         self.finish_merges(ctx);
+        self.finish_formats();
         tab_events
     }
 
@@ -440,13 +455,71 @@ impl Tab {
         file.notice = Notice::MergeFailed(reason.to_owned());
     }
 
-    pub fn save_shown(&mut self) {
+    pub fn save_shown(&mut self, ctx: &egui::Context) {
         let Some(file) = self.files.shown_mut() else {
             return;
         };
+        if self.formats.iter().any(|format| format.path == file.path) {
+            return;
+        }
+        let Some(formatter) = Formatter::find(&file.path, self.tool_path.as_deref()) else {
+            self.save(self.files.shown);
+            return;
+        };
+        let (ctx, text) = (ctx.clone(), file.text.clone());
+        self.formats.push(Format {
+            path: file.path.clone(),
+            before: file.text.clone(),
+            formatted: in_background(move || {
+                let formatted = formatter.run(&text);
+                ctx.request_repaint();
+                formatted
+            }),
+        });
+    }
+
+    fn save(&mut self, index: usize) {
         self.merges += 1;
         let stem = format!("merge-{}", self.merges);
-        save_file(file, &self.paths.session_dir, &stem);
+        save_file(&mut self.files.files[index], &self.paths.session_dir, &stem);
+    }
+
+    /// The file is saved either way. A formatted result is dropped when the text was edited while the formatter ran.
+    fn finish_formats(&mut self) {
+        for format in std::mem::take(&mut self.formats) {
+            let formatted = match format.formatted.try_recv() {
+                Ok(formatted) => formatted,
+                Err(TryRecvError::Disconnected) => Err("the formatter stopped".to_owned()),
+                Err(TryRecvError::Empty) => {
+                    self.formats.push(format);
+                    continue;
+                }
+            };
+            let Some(index) = self
+                .files
+                .files
+                .iter()
+                .position(|file| file.path == format.path)
+            else {
+                continue;
+            };
+            let file = &mut self.files.files[index];
+            let failed = match formatted {
+                Ok(formatted) if file.text == format.before => {
+                    file.text = formatted;
+                    None
+                }
+                Ok(_) => None,
+                Err(reason) => Some(reason),
+            };
+            self.save(index);
+            let file = &mut self.files.files[index];
+            if let Some(reason) = failed
+                && file.notice == Notice::None
+            {
+                file.notice = Notice::MergeFailed(format!("Saved without formatting: {reason}"));
+            }
+        }
     }
 
     fn check_files(&mut self, ctx: &egui::Context) {
@@ -778,6 +851,11 @@ pub fn dir_label(dir: &Path, home: &Path) -> String {
 /// A tab can't start in a folder that has been deleted, so it starts in home instead.
 fn start_dir<'a>(dir: &'a Path, home: &'a Path) -> &'a Path {
     if dir.is_dir() { dir } else { home }
+}
+
+fn load_path(file: &Path) -> Option<OsString> {
+    let path = std::fs::read_to_string(file).ok()?;
+    Some(path.trim_end_matches('\n').into())
 }
 
 /// History files can be large, so they are read and parsed off the UI thread.
