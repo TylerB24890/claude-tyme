@@ -12,13 +12,13 @@ use crate::editor::command::{Command, Motion, line_len, selected_text, word_at};
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::Selection;
 use crate::editor::find::Find;
-use crate::editor::folds::{Rows, can_fold};
+use crate::editor::folds::can_fold;
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
 use crate::editor::suggest::is_word;
 use crate::lsp::Ask;
 use crate::render::theme::{
-    self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING, WINDOW,
+    self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING,
 };
 
 const GUTTER_GAP: f32 = 12.0;
@@ -31,6 +31,8 @@ const SUGGESTION_ROWS: usize = 8;
 const SUGGESTION_WIDTH: f32 = 420.0;
 const HOVER_DELAY: f64 = 0.4;
 const HOVER_WIDTH: f32 = 520.0;
+const MIN_COLUMNS: f32 = 20.0;
+const MEASURE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// Where things are on screen this frame.
 struct Layout {
@@ -39,10 +41,11 @@ struct Layout {
     digit: f32,
     /// The top-left of the whole text, which moves as the view scrolls.
     origin: Pos2,
-    /// The left edge of the gutter, which stays put when the view scrolls sideways.
-    gutter_left: f32,
     gutter_width: f32,
-    rows: Rows,
+    /// The width lines wrap at.
+    wrap_width: f32,
+    /// The screen row each line starts on, with one more entry for where the text ends.
+    tops: Vec<u32>,
 }
 
 impl Layout {
@@ -50,13 +53,27 @@ impl Layout {
         self.origin.x + self.gutter_width + TEXT_PAD.x
     }
 
-    fn row_top(&self, row: usize) -> f32 {
-        self.origin.y + TEXT_PAD.y + row as f32 * self.row_height
+    fn gutter_right(&self) -> f32 {
+        self.origin.x + self.gutter_width
     }
 
-    /// The row under a height on screen, which may be past the last one.
-    fn row_at(&self, y: f32) -> usize {
-        ((y - self.origin.y - TEXT_PAD.y) / self.row_height).max(0.0) as usize
+    fn lines(&self) -> usize {
+        self.tops.len() - 1
+    }
+
+    fn rows(&self, line: usize) -> u32 {
+        self.tops[line + 1] - self.tops[line]
+    }
+
+    fn line_top(&self, line: usize) -> f32 {
+        self.origin.y + TEXT_PAD.y + self.tops[line] as f32 * self.row_height
+    }
+
+    /// The line drawn at a height on screen. Past either end it is the first or last line.
+    fn line_at(&self, y: f32) -> usize {
+        let row = ((y - self.origin.y - TEXT_PAD.y) / self.row_height).max(0.0) as u32;
+        let line = self.tops[1..].partition_point(|top| *top <= row);
+        line.min(self.lines() - 1)
     }
 }
 
@@ -99,14 +116,17 @@ pub fn show(
         ui.fonts_mut(|fonts| (fonts.row_height(&font), fonts.glyph_width(&font, '0')));
     let lines = file.doc.rope().len_lines();
     let gutter_width = lines.to_string().len() as f32 * digit + GUTTER_GAP + FOLD_COLUMN;
-    let rows = Rows::new(file.folds.hidden(file.doc.rope()), lines);
-    let width = gutter_width + TEXT_PAD.x + (longest_line(ui, id, file) + 4) as f32 * digit;
-    let height = TEXT_PAD.y + (rows.count() + 1) as f32 * row_height;
-    ScrollArea::both()
+    let room = ui.available_width() - gutter_width - TEXT_PAD.x * 2.0;
+    let wrap_width = room.max(digit * MIN_COLUMNS);
+    file.wrap
+        .sync(file.doc.rope(), (wrap_width / digit) as usize);
+    let tops = file.wrap.tops(&file.folds.hidden(file.doc.rope()));
+    let height = TEXT_PAD.y + (tops[lines] + 1) as f32 * row_height;
+    ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {
-            let size = egui::vec2(width, height).max(viewport.size());
+            let size = egui::vec2(ui.available_width(), height.max(viewport.height()));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let response = ui.interact(rect, id, Sense::click_and_drag());
             let layout = Layout {
@@ -114,21 +134,24 @@ pub fn show(
                 row_height,
                 digit,
                 origin: rect.min,
-                gutter_left: rect.min.x + viewport.min.x,
                 gutter_width,
-                rows,
+                wrap_width,
+                tops,
             };
             ui.data_mut(|data| {
                 let visible = (viewport.height() / row_height) as usize;
                 data.insert_temp(page_id, visible.saturating_sub(1).max(1));
             });
             if editable {
+                move_by_rows(ui, file, &layout);
                 pointer(ui, file, &layout, &response);
                 hover(ui, id, file, &layout, &response);
             }
-            let first = layout.row_at(rect.min.y + viewport.min.y);
-            let last = layout.row_at(rect.min.y + viewport.max.y) + 1;
-            paint(ui, id, file, &layout, first..last.min(layout.rows.count()));
+            let visible = rect.min.y + viewport.min.y..rect.min.y + viewport.max.y;
+            for (line, rows) in paint(ui, id, file, &layout, visible) {
+                file.wrap.measured(line, rows);
+            }
+            measure_more(ui, file, &layout);
             if let Some(chosen) = suggestions(ui, id, file, &layout) {
                 file.accept_suggestion(chosen);
             }
@@ -138,30 +161,63 @@ pub fn show(
             rename_field(ui, id, file, &layout);
             if std::mem::take(&mut file.reveal) {
                 let caret = caret_rect(ui, file, &layout, file.doc.primary().head);
-                let margin = egui::vec2(digit * 4.0, row_height);
-                let mut around = caret.expand2(margin);
-                around.min.x -= gutter_width;
-                ui.scroll_to_rect(around, None);
+                ui.scroll_to_rect(caret.expand2(egui::vec2(0.0, row_height)), None);
             }
             response
         })
         .inner
 }
 
-/// The length of the longest line sets how far the view scrolls sideways. It is measured once per revision.
-fn longest_line(ui: &egui::Ui, id: egui::Id, file: &OpenFile) -> usize {
-    let cache = id.with("longest");
-    let revision = file.doc.revision();
-    let known: Option<(u64, usize)> = ui.data(|data| data.get_temp(cache));
-    if let Some((at, longest)) = known
-        && at == revision
-    {
-        return longest;
+/// Lays out lines that haven't been measured yet, a few milliseconds' worth per frame, so the scroll bar settles without the first frame paying for the whole file.
+fn measure_more(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout) {
+    let started = std::time::Instant::now();
+    while let Some(line) = file.wrap.next_unmeasured() {
+        if started.elapsed() >= MEASURE_BUDGET {
+            ui.ctx().request_repaint();
+            return;
+        }
+        let rows = line_galley(ui, file, layout, line).rows.len();
+        file.wrap.measured(line, rows);
     }
-    let lines = file.doc.rope().lines();
-    let longest = lines.map(|line| line.len_chars()).max().unwrap_or(0);
-    ui.data_mut(|data| data.insert_temp(cache, (revision, longest)));
-    longest
+}
+
+/// Carries out the up and down moves the keyboard asked for. They go by screen rows, so a cursor in a wrapped line moves to the row above or below, and it keeps aiming for the horizontal place it started from.
+fn move_by_rows(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout) {
+    for (rows, extend) in std::mem::take(&mut file.vertical) {
+        let first = layout.line_top(0);
+        let last = layout.line_top(layout.lines() - 1)
+            + layout.rows(layout.lines() - 1) as f32 * layout.row_height;
+        let moved = file
+            .doc
+            .selections()
+            .iter()
+            .map(|selection| {
+                let caret = caret_rect(ui, file, layout, selection.head);
+                let goal = selection
+                    .goal
+                    .unwrap_or((caret.left() - layout.text_left()).max(0.0) as usize);
+                let y = caret.center().y + rows as f32 * layout.row_height;
+                let head = if y < first {
+                    0
+                } else if y >= last {
+                    file.doc.rope().len_chars()
+                } else {
+                    index_near(
+                        ui,
+                        file,
+                        layout,
+                        egui::pos2(layout.text_left() + goal as f32, y),
+                    )
+                };
+                Selection {
+                    anchor: if extend { selection.anchor } else { head },
+                    head,
+                    goal: Some(goal),
+                }
+            })
+            .collect();
+        file.doc.set_selections(moved);
+    }
 }
 
 fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
@@ -211,7 +267,19 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
                 {
                     file.find = None;
                 } else if let Some(command) = key_command(key, modifiers, page) {
-                    file.run(command);
+                    let rows = match command {
+                        Command::Move(Motion::Up, _) => Some(-1),
+                        Command::Move(Motion::Down, _) => Some(1),
+                        Command::Move(Motion::Lines(lines), _) => Some(lines),
+                        _ => None,
+                    };
+                    match (rows, &command) {
+                        (Some(rows), Command::Move(_, extend)) => {
+                            file.vertical.push((rows, *extend));
+                            file.reveal = true;
+                        }
+                        _ => file.run(command),
+                    }
                 }
             }
             _ => {}
@@ -395,24 +463,16 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
         return;
     };
     let rope = file.doc.rope();
-    let row = layout.row_at(position.y);
-    let line = layout
-        .rows
-        .line_at(row.min(layout.rows.count().saturating_sub(1)));
+    let line = layout.line_at(position.y);
     let pressed = ui.input(|input| input.pointer.primary_pressed());
-    if position.x < layout.gutter_left + layout.gutter_width {
+    if position.x < layout.gutter_right() {
         if pressed {
             response.request_focus();
             file.folds.toggle(rope, line);
         }
         return;
     }
-    let galley = line_galley(ui, file, layout, line);
-    let column = galley
-        .cursor_from_pos(egui::vec2(position.x - layout.text_left(), 0.0))
-        .index
-        .0;
-    let at = rope.line_to_char(line) + column.min(line_len(rope, line));
+    let at = index_near(ui, file, layout, position);
     let modifiers = ui.input(|input| input.modifiers);
     let mut selections = file.doc.selections().to_vec();
     if response.triple_clicked() {
@@ -453,24 +513,65 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
     file.doc.set_selections(selections);
 }
 
-/// The character under a point in the text area, or None over the gutter.
-fn index_at(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> Option<usize> {
-    if position.x < layout.gutter_left + layout.gutter_width {
-        return None;
-    }
+/// The character nearest a point, as a click or a move up or down wants it.
+fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> usize {
     let rope = file.doc.rope();
-    let row = layout.row_at(position.y);
-    if row >= layout.rows.count() {
-        return None;
-    }
-    let line = layout.rows.line_at(row);
+    let line = layout.line_at(position.y);
     let galley = line_galley(ui, file, layout, line);
-    let x = position.x - layout.text_left();
-    if x < 0.0 || x > galley.size().x {
+    let within = egui::vec2(
+        position.x - layout.text_left(),
+        position.y - layout.line_top(line),
+    );
+    let column = galley.cursor_from_pos(within).index.0;
+    rope.line_to_char(line) + column.min(line_len(rope, line))
+}
+
+/// The character a point is actually over, or None in the gutter, in the margin, or past the end of a line.
+fn index_at(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> Option<usize> {
+    if position.x < layout.gutter_right() {
         return None;
     }
-    let column = galley.cursor_from_pos(egui::vec2(x, 0.0)).index.0;
-    Some(rope.line_to_char(line) + column.min(line_len(rope, line)))
+    let at = index_near(ui, file, layout, position);
+    let rope = file.doc.rope();
+    let line = rope.char_to_line(at);
+    let column = at - rope.line_to_char(line);
+    let galley = line_galley(ui, file, layout, line);
+    let origin = egui::pos2(layout.text_left(), layout.line_top(line));
+    let over = |rect: &Rect| rect.contains(position);
+    column_rects(&galley, column..column + 1, origin, layout.row_height)
+        .iter()
+        .any(over)
+        .then_some(at)
+}
+
+/// The rectangles covering a range of columns of a laid-out line, one for each wrapped row the range touches.
+fn column_rects(
+    galley: &Galley,
+    columns: Range<usize>,
+    origin: Pos2,
+    row_height: f32,
+) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    let mut first = 0;
+    for row in &galley.rows {
+        let count = row.glyphs.len();
+        let from = columns.start.max(first);
+        let to = columns.end.min(first + count);
+        if from < to {
+            let edge = |column: usize| match row.glyphs.get(column - first) {
+                Some(glyph) => glyph.pos.x,
+                None => row.size.x,
+            };
+            let left = origin.x + row.pos.x;
+            let top = origin.y + row.pos.y;
+            rects.push(Rect::from_min_max(
+                egui::pos2(left + edge(from), top),
+                egui::pos2(left + edge(to), top + row_height),
+            ));
+        }
+        first += count;
+    }
+    rects
 }
 
 /// Asks about the name under the pointer once it has rested there, and shows the answer while it stays on that name.
@@ -668,13 +769,17 @@ fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layou
     }
 }
 
-fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Range<usize>) {
+/// Draws the lines between two heights on screen. Returns how many rows each drawn line turned out to take.
+fn paint(
+    ui: &egui::Ui,
+    id: egui::Id,
+    file: &OpenFile,
+    layout: &Layout,
+    visible: Range<f32>,
+) -> Vec<(usize, usize)> {
     let rope = file.doc.rope();
     let clip = ui.clip_rect();
-    let gutter_right = layout.gutter_left + layout.gutter_width;
-    let mut text_clip = clip;
-    text_clip.min.x = text_clip.min.x.max(gutter_right);
-    let text = ui.painter().with_clip_rect(text_clip);
+    let painter = ui.painter();
     let focused = ui.memory(|memory| memory.has_focus(id));
     let primary = file.doc.primary();
     let current = primary.is_empty().then(|| rope.char_to_line(primary.head));
@@ -682,46 +787,66 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
     let caret_on = focused && caret_visible(ui, id, file);
     let selection_color = ui.visuals().selection.bg_fill;
     let pointer = ui.input(|input| input.pointer.hover_pos());
+    let mut measured = Vec::new();
 
-    for row in rows {
-        let line = layout.rows.line_at(row);
-        let top = layout.row_top(row);
+    let mut line = layout.line_at(visible.start);
+    while line < layout.lines() && layout.line_top(line) < visible.end {
+        if layout.rows(line) == 0 {
+            line += 1;
+            continue;
+        }
+        let top = layout.line_top(line);
         let start = rope.line_to_char(line);
         let len = line_len(rope, line);
         let galley = line_galley(ui, file, layout, line);
-        let x = |column: usize| {
-            layout.text_left() + galley.pos_from_cursor(CCursor::new(column.min(len))).min.x
+        measured.push((line, galley.rows.len()));
+        let origin = egui::pos2(layout.text_left(), top);
+        let rects =
+            |columns: Range<usize>| column_rects(&galley, columns, origin, layout.row_height);
+        let point = |column: usize| {
+            origin
+                + galley
+                    .pos_from_cursor(CCursor::new(column.min(len)))
+                    .min
+                    .to_vec2()
         };
-        let band = |from: f32, to: f32| {
-            Rect::from_min_max(
-                egui::pos2(from, top),
-                egui::pos2(to, top + layout.row_height),
-            )
+        let on_line = |range: &Range<usize>| {
+            range.start.saturating_sub(start)..range.end.saturating_sub(start).min(len)
         };
 
         if current == Some(line) {
-            text.rect_filled(band(clip.left(), clip.right()), 0, CURRENT_LINE);
+            let height = galley.rows.len() as f32 * layout.row_height;
+            let band = Rect::from_min_max(
+                egui::pos2(layout.gutter_right(), top),
+                egui::pos2(clip.right(), top + height),
+            );
+            painter.rect_filled(band, 0, CURRENT_LINE);
         }
         for selection in file.doc.selections() {
             let range = selection.range();
             if range.is_empty() || range.end < start || range.start > start + len {
                 continue;
             }
-            let from = x(range.start.saturating_sub(start));
-            let past_end = range.end > start + len;
-            let to = x(range.end.saturating_sub(start)) + if past_end { layout.digit } else { 0.0 };
-            text.rect_filled(band(from, to), 0, selection_color);
+            for rect in rects(on_line(&range)) {
+                painter.rect_filled(rect, 0, selection_color);
+            }
+            if range.end > start + len {
+                let end = point(len);
+                let newline = Rect::from_min_size(end, egui::vec2(layout.digit, layout.row_height));
+                painter.rect_filled(newline, 0, selection_color);
+            }
         }
         if let Some(find) = &file.find {
             for found in find.within(start..start + len + 1) {
-                let on_line = band(x(found.start.saturating_sub(start)), x(found.end - start));
-                text.rect_filled(on_line, 2, FIND_MATCH);
+                for rect in rects(on_line(found)) {
+                    painter.rect_filled(rect, 2, FIND_MATCH);
+                }
             }
         }
-        text.galley(egui::pos2(layout.text_left(), top), galley.clone(), CODE);
+        painter.galley(origin, galley.clone(), CODE);
         if file.folds.is_folded(line) {
-            let after = egui::pos2(x(len) + layout.digit, top);
-            text.text(
+            let after = point(len) + egui::vec2(layout.digit, 0.0);
+            painter.text(
                 after,
                 Align2::LEFT_TOP,
                 "⋯",
@@ -731,18 +856,19 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
         }
         let found = diagnostics::on_line(&file.diagnostics, line);
         for diagnostic in found {
-            let columns = marked_columns(diagnostic, &galley.job.text);
-            let y = top + layout.row_height - 1.0;
             let stroke = Stroke::new(1.0, severity_color(diagnostic.severity));
-            text.hline(x(columns.start)..=x(columns.end), y, stroke);
+            for rect in rects(marked_columns(diagnostic, &galley.job.text)) {
+                painter.hline(rect.x_range(), rect.bottom() - 1.0, stroke);
+            }
         }
         if let Some((open, close)) = brackets {
             for bracket in [open, close] {
                 if (start..start + len).contains(&bracket) {
                     let column = bracket - start;
-                    let outline = band(x(column), x(column + 1));
                     let stroke = Stroke::new(1.0, STATUS_COLOR);
-                    text.rect_stroke(outline, 2, stroke, StrokeKind::Inside);
+                    for rect in rects(column..column + 1) {
+                        painter.rect_stroke(rect, 2, stroke, StrokeKind::Inside);
+                    }
                 }
             }
         }
@@ -751,25 +877,28 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
             if rope.char_to_line(head) != line {
                 continue;
             }
-            let at = x(head - start);
-            let is_primary = *selection == primary;
-            if is_primary && !file.composing.is_empty() {
-                let end = composing(&text, layout, &file.composing, egui::pos2(at, top));
-                text.rect_filled(band(end, end + CARET_WIDTH), 0, TEXT);
+            let at = point(head - start);
+            let caret =
+                |at: Pos2| Rect::from_min_size(at, egui::vec2(CARET_WIDTH, layout.row_height));
+            if *selection == primary && !file.composing.is_empty() {
+                let end = composing(painter, layout, &file.composing, at);
+                painter.rect_filled(caret(egui::pos2(end, at.y)), 0, TEXT);
             } else if caret_on {
-                text.rect_filled(band(at, at + CARET_WIDTH), 0, TEXT);
+                painter.rect_filled(caret(at), 0, TEXT);
             }
         }
 
-        let cell = band(layout.gutter_left, gutter_right);
-        ui.painter().rect_filled(cell, 0, WINDOW);
+        let cell = Rect::from_min_max(
+            egui::pos2(layout.origin.x, top),
+            egui::pos2(layout.gutter_right(), top + layout.row_height),
+        );
         let color = match diagnostics::worst(found) {
             Some(severity) => severity_color(severity),
             None if current == Some(line) => TEXT,
             None => STATUS_COLOR,
         };
-        let number = egui::pos2(gutter_right - GUTTER_GAP, top);
-        ui.painter().text(
+        let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
+        painter.text(
             number,
             Align2::RIGHT_TOP,
             line + 1,
@@ -785,8 +914,8 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
             None
         };
         if let Some(arrow) = arrow {
-            let at = egui::pos2(layout.gutter_left + FOLD_COLUMN / 2.0, top);
-            ui.painter().text(
+            let at = egui::pos2(layout.origin.x + FOLD_COLUMN / 2.0, top);
+            painter.text(
                 at,
                 Align2::CENTER_TOP,
                 arrow,
@@ -799,6 +928,7 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
             ui.interact(cell, id.with(("problems", line)), Sense::hover())
                 .on_hover_text(messages.join("\n"));
         }
+        line += 1;
     }
     if focused {
         let caret = caret_rect(ui, file, layout, primary.head);
@@ -811,6 +941,7 @@ fn paint(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout, rows: Ra
             });
         });
     }
+    measured
 }
 
 /// Draws the text an input method is composing over the line, underlined, and returns where it ends.
@@ -870,15 +1001,15 @@ fn caret_rect(ui: &egui::Ui, file: &OpenFile, layout: &Layout, at: usize) -> Rec
     let line = rope.char_to_line(at);
     let galley = line_galley(ui, file, layout, line);
     let column = at - rope.line_to_char(line);
-    let x = layout.text_left() + galley.pos_from_cursor(CCursor::new(column)).min.x;
-    let top = layout.row_top(layout.rows.row_of(line));
+    let within = galley.pos_from_cursor(CCursor::new(column)).min;
+    let origin = egui::pos2(layout.text_left(), layout.line_top(line));
     Rect::from_min_size(
-        egui::pos2(x, top),
+        origin + within.to_vec2(),
         egui::vec2(CARET_WIDTH, layout.row_height),
     )
 }
 
-/// One line laid out with its syntax colors. egui keeps the result between frames while the line is unchanged.
+/// One line laid out with its syntax colors, wrapped to the editor's width. egui keeps the result between frames while the line is unchanged.
 fn line_galley(ui: &egui::Ui, file: &OpenFile, layout: &Layout, line: usize) -> Arc<Galley> {
     let rope = file.doc.rope();
     let start = rope.line_to_byte(line);
@@ -899,7 +1030,7 @@ fn line_galley(ui: &egui::Ui, file: &OpenFile, layout: &Layout, line: usize) -> 
         drawn = to;
     }
     job.append(&text[drawn..], 0.0, format(CODE));
-    job.wrap.max_width = f32::INFINITY;
+    job.wrap.max_width = layout.wrap_width;
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 

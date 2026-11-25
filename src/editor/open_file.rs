@@ -13,6 +13,7 @@ use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
+use super::wrap::Wrap;
 use crate::lsp::protocol::{Action, FileEdits, Location, TextEdit};
 use crate::lsp::{Answer, Ask};
 
@@ -47,6 +48,9 @@ pub struct OpenFile {
     pub doc: Document,
     pub syntax: Syntax,
     pub folds: Folds,
+    pub wrap: Wrap,
+    /// Moves up or down by screen rows, waiting for the editor to carry them out, since only it knows where lines wrap. The flag extends the selection.
+    pub vertical: Vec<(isize, bool)>,
     pub find: Option<Find>,
     /// Set when the cursor moved, so the editor scrolls it into view on the next frame.
     pub reveal: bool,
@@ -112,6 +116,8 @@ impl OpenFile {
             doc: Document::new(&text),
             syntax: Syntax::for_file(&path),
             folds: Folds::default(),
+            wrap: Wrap::default(),
+            vertical: Vec::new(),
             find: None,
             reveal: false,
             composing: String::new(),
@@ -265,6 +271,12 @@ impl OpenFile {
             );
             self.folds
                 .shift(edit.line, edit.lines_removed, edit.lines_added);
+            self.wrap.edited(
+                self.doc.rope(),
+                edit.line,
+                edit.lines_removed,
+                edit.lines_added,
+            );
         }
         if !applied.is_empty() {
             self.edited = Instant::now();

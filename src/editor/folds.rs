@@ -59,45 +59,6 @@ impl Folds {
     }
 }
 
-/// Maps between lines of the text and rows on screen, which differ once lines are hidden.
-pub struct Rows {
-    hidden: Vec<Range<usize>>,
-    lines: usize,
-}
-
-impl Rows {
-    pub fn new(hidden: Vec<Range<usize>>, lines: usize) -> Rows {
-        Rows { hidden, lines }
-    }
-
-    pub fn count(&self) -> usize {
-        self.lines - self.hidden.iter().map(Range::len).sum::<usize>()
-    }
-
-    /// The row a line is drawn on. A hidden line maps to the row of its fold's header.
-    pub fn row_of(&self, line: usize) -> usize {
-        let mut row = line;
-        for hidden in &self.hidden {
-            if line < hidden.start {
-                break;
-            }
-            row -= hidden.len().min(line + 1 - hidden.start);
-        }
-        row
-    }
-
-    pub fn line_at(&self, row: usize) -> usize {
-        let mut line = row;
-        for hidden in &self.hidden {
-            if line < hidden.start {
-                break;
-            }
-            line += hidden.len();
-        }
-        line.min(self.lines.saturating_sub(1))
-    }
-}
-
 /// True when the lines below are indented deeper, which is cheap enough to ask for every line on screen.
 pub fn can_fold(rope: &Rope, line: usize) -> bool {
     let Some(own) = indent(rope, line) else {
@@ -193,19 +154,5 @@ mod tests {
         assert_eq!(folds.folded, [1, 7, 11]);
         folds.shift(7, 1, 1);
         assert_eq!(folds.folded, [1, 11]);
-    }
-
-    #[test]
-    fn rows_skip_hidden_lines() {
-        let rows = Rows::new(vec![1..5, 8..10], 12);
-        assert_eq!(rows.count(), 6);
-        let lines: Vec<usize> = (0..6).map(|row| rows.line_at(row)).collect();
-        assert_eq!(lines, [0, 5, 6, 7, 10, 11]);
-        let seen: Vec<usize> = [0, 1, 4, 5, 7, 9, 10, 11]
-            .map(|line| rows.row_of(line))
-            .into();
-        assert_eq!(seen, [0, 0, 0, 1, 3, 3, 4, 5]);
-        assert_eq!(rows.line_at(99), 11);
-        assert_eq!(Rows::new(Vec::new(), 3).line_at(2), 2);
     }
 }

@@ -433,4 +433,58 @@ mod tests {
         );
         assert_eq!(file.ask.take(), Some(Ask::Actions(0, 16)));
     }
+
+    #[test]
+    fn long_lines_wrap_and_the_cursor_moves_by_screen_rows() {
+        let long = "word ".repeat(60);
+        let mut file = open("wrap", &format!("{long}\nshort\n"));
+        let ctx = Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut file, Vec::new());
+        }
+        let tops = file.wrap.tops(&[]);
+        let rows = tops[1] as usize;
+        assert!(
+            rows >= 3,
+            "a 300-character line fits a 600-point pane in {rows} rows"
+        );
+        assert_eq!(tops[2] - tops[1], 1);
+
+        file.doc.set_selections(vec![Selection::caret(2)]);
+        frame(
+            &ctx,
+            &mut file,
+            vec![press(Key::ArrowDown, Modifiers::NONE)],
+        );
+        let first = file.doc.primary().head;
+        assert!(
+            first > 2 && first < 300,
+            "one row down stays in the long line, got {first}"
+        );
+        frame(
+            &ctx,
+            &mut file,
+            vec![press(Key::ArrowDown, Modifiers::NONE)],
+        );
+        let second = file.doc.primary().head;
+        assert_eq!(second - first, first - 2);
+        frame(&ctx, &mut file, vec![press(Key::ArrowUp, Modifiers::SHIFT)]);
+        assert_eq!(file.doc.primary().range(), first..second);
+        for _ in 1..rows {
+            frame(
+                &ctx,
+                &mut file,
+                vec![press(Key::ArrowDown, Modifiers::NONE)],
+            );
+        }
+        assert_eq!(file.doc.rope().char_to_line(file.doc.primary().head), 1);
+        for _ in 0..3 {
+            frame(
+                &ctx,
+                &mut file,
+                vec![press(Key::ArrowDown, Modifiers::NONE)],
+            );
+        }
+        assert_eq!(file.doc.primary().head, file.doc.rope().len_chars());
+    }
 }

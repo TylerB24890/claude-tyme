@@ -13,3 +13,4 @@ pub mod project_tool;
 pub mod suggest;
 pub mod syntax;
 pub mod tree;
+pub mod wrap;
