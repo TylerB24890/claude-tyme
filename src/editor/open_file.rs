@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use super::diagnostics::Diagnostic;
 use super::merge::{self, Backups, Merge};
@@ -45,6 +45,9 @@ pub struct OpenFile {
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
+    /// Counts changes to the text, so a language server is only sent a new copy when there is one.
+    pub revision: u64,
+    pub edited: Instant,
     base: String,
     modified: Option<SystemTime>,
 }
@@ -75,6 +78,8 @@ impl OpenFile {
             highlight: Highlight::for_file(&path, &text),
             diagnostics: Vec::new(),
             lint_due: true,
+            revision: 0,
+            edited: Instant::now(),
             path,
             label,
             base: text.clone(),
@@ -85,6 +90,16 @@ impl OpenFile {
             preview: false,
             modified,
         })
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        self.text = text;
+        self.touch();
+    }
+
+    pub fn touch(&mut self) {
+        self.revision += 1;
+        self.edited = Instant::now();
     }
 
     pub fn dirty(&self) -> bool {
@@ -136,7 +151,7 @@ impl OpenFile {
         match merge::three_way(scratch, stem, &self.text, &self.base, &self.path)? {
             Merge::Clean(merged) => {
                 fs::write(&self.path, &merged)?;
-                self.text = merged.clone();
+                self.set_text(merged.clone());
                 self.base = merged;
                 self.modified = modified_time(&self.path);
                 self.notice = Notice::None;
@@ -153,7 +168,7 @@ impl OpenFile {
     pub(crate) fn reload(&mut self) -> io::Result<()> {
         let text = fs::read_to_string(&self.path)?;
         self.base = text.clone();
-        self.text = text;
+        self.set_text(text);
         self.modified = modified_time(&self.path);
         self.notice = Notice::None;
         self.lint_due = true;

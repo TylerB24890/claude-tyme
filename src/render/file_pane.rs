@@ -115,7 +115,7 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
         state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
         TextEdit::store_state(ui.ctx(), id, state);
     }
-    ScrollArea::vertical()
+    let response = ScrollArea::vertical()
         .id_salt((id, "markdown"))
         .show(ui, |ui| {
             let output = TextEdit::multiline(&mut file.text)
@@ -142,7 +142,11 @@ fn editor(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile, font: FontId) ->
             }
             output.response.response
         })
-        .inner
+        .inner;
+    if response.changed() {
+        file.touch();
+    }
+    response
 }
 
 fn jump_id(id: egui::Id) -> egui::Id {

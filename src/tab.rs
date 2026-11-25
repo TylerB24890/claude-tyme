@@ -27,6 +27,7 @@ use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::layout::TabId;
+use crate::lsp::LanguageServers;
 use crate::project_files;
 use crate::render::file_pane::{self, PaneAction};
 use crate::render::fonts::TermFonts;
@@ -563,7 +564,7 @@ impl Tab {
             let file = &mut self.files.files[index];
             let failed = match formatted {
                 Ok(formatted) if file.text == format.before => {
-                    file.text = formatted;
+                    file.set_text(formatted);
                     None
                 }
                 Ok(_) => None,
@@ -622,6 +623,10 @@ impl Tab {
 
     pub fn files_mut(&mut self) -> &mut OpenFiles {
         &mut self.files
+    }
+
+    pub fn sync_languages(&mut self, ctx: &egui::Context, servers: &mut LanguageServers) {
+        servers.sync(ctx, &mut self.files.files);
     }
 
     pub fn pane_focused(&self) -> bool {

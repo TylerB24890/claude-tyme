@@ -1,0 +1,131 @@
+use std::io::{self, BufReader};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::protocol::{initialize, notification, read_message, reply, write_message};
+
+pub const FIRST_REQUEST_ID: u64 = 3;
+
+const INITIALIZE_ID: u64 = 1;
+const SHUTDOWN_ID: u64 = 2;
+const EXIT_POLL: Duration = Duration::from_millis(100);
+const EXIT_POLLS: usize = 20;
+
+pub struct Server {
+    child: Option<Child>,
+    stdin: ChildStdin,
+    incoming: Receiver<Value>,
+    ready: bool,
+    queued: Vec<Value>,
+    next_id: u64,
+}
+
+impl Server {
+    pub fn start(
+        mut command: Command,
+        root: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Server> {
+        command
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command.spawn()?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
+        let (sender, incoming) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            while let Ok(message) = read_message(&mut reader) {
+                if sender.send(message).is_err() {
+                    return;
+                }
+                wake();
+            }
+            drop(sender);
+            wake();
+        });
+        let mut server = Server {
+            child: Some(child),
+            stdin,
+            incoming,
+            ready: false,
+            queued: Vec::new(),
+            next_id: FIRST_REQUEST_ID,
+        };
+        server.write(&initialize(INITIALIZE_ID, root));
+        Ok(server)
+    }
+
+    /// A server ignores everything sent before it has answered `initialize`, so earlier messages wait.
+    pub fn send(&mut self, message: Value) {
+        if self.ready {
+            self.write(&message);
+        } else {
+            self.queued.push(message);
+        }
+    }
+
+    /// Returns the id to build the next request with.
+    pub fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    /// Returns the server's notifications and its answers, and false once it has exited.
+    pub fn poll(&mut self) -> (Vec<Value>, bool) {
+        let mut messages = Vec::new();
+        loop {
+            let message = match self.incoming.try_recv() {
+                Ok(message) => message,
+                Err(TryRecvError::Empty) => return (messages, true),
+                Err(TryRecvError::Disconnected) => return (messages, false),
+            };
+            let initialized =
+                message.get("id") == Some(&json!(INITIALIZE_ID)) && message.get("method").is_none();
+            if initialized {
+                self.ready = true;
+                self.write(&notification("initialized", json!({})));
+                for queued in std::mem::take(&mut self.queued) {
+                    self.write(&queued);
+                }
+            } else if let Some(reply) = reply(&message) {
+                self.write(&reply);
+            } else {
+                messages.push(message);
+            }
+        }
+    }
+
+    fn write(&mut self, message: &Value) {
+        let _ = write_message(&mut self.stdin, message);
+    }
+}
+
+/// The server rejects `shutdown` and `exit` that carry a `params` field, even a null one.
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.write(&json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }));
+        self.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        thread::spawn(move || {
+            for _ in 0..EXIT_POLLS {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(EXIT_POLL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+}

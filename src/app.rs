@@ -10,6 +10,7 @@ use crate::input::completion;
 use crate::input::picker::Picker;
 use crate::input::routing::{Shortcut, shortcut};
 use crate::layout::{Layout, Place, TabId};
+use crate::lsp::LanguageServers;
 use crate::menu::AppMenu;
 use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
@@ -18,7 +19,7 @@ use crate::render::palette::Palette;
 use crate::render::sidebar::{self, Panels, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::selection::Selection;
-use crate::session::{Entry, Session};
+use crate::session::{Entry, Session, support_dir};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 
@@ -55,6 +56,7 @@ pub struct App {
     picker: Picker,
     show_tree: bool,
     trees: HashMap<PathBuf, FileTree>,
+    languages: LanguageServers,
     open_error: Option<String>,
     open_error_at: Instant,
     menu: AppMenu,
@@ -82,6 +84,7 @@ impl App {
         });
 
         let session = Session::load(&home).unwrap_or_else(|| Session::fresh(&home));
+        let languages = LanguageServers::new(support_dir(&home).join("servers"));
         let mut app = App {
             tabs: HashMap::new(),
             layout: Layout::default(),
@@ -96,6 +99,7 @@ impl App {
             picker: Picker::default(),
             show_tree: false,
             trees: HashMap::new(),
+            languages,
             open_error: None,
             open_error_at: Instant::now(),
             menu: AppMenu::install(&cc.egui_ctx).map_err(std::io::Error::other)?,
@@ -459,6 +463,11 @@ impl eframe::App for App {
             self.apply_shortcut(&ctx, found);
         }
         self.update_tabs(&ctx);
+        self.languages.begin(&ctx);
+        for tab in self.tabs.values_mut() {
+            tab.sync_languages(&ctx, &mut self.languages);
+        }
+        self.languages.end(&ctx);
         if ctx.input(|i| i.focused)
             && let Some(tab) = self.tabs.get_mut(&self.active)
         {
