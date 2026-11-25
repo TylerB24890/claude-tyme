@@ -87,6 +87,9 @@ enum News {
 
 struct Running {
     server: Server,
+    program: PathBuf,
+    /// Package folders the server was told to read in addition to what it finds by itself.
+    includes: Vec<PathBuf>,
     /// Each open document and the revision the server last received.
     documents: HashMap<PathBuf, u64>,
     /// Requests still waiting for their answer.
@@ -95,8 +98,9 @@ struct Running {
 }
 
 enum Slot {
-    Installing(Receiver<Result<PathBuf, String>>),
-    Running(Running),
+    /// The install in progress, and the package folders to start the server with.
+    Installing(Receiver<Result<PathBuf, String>>, Vec<PathBuf>),
+    Running(Box<Running>),
     Failed(String),
 }
 
@@ -105,7 +109,8 @@ pub struct LanguageServers {
     servers_dir: PathBuf,
     install: Install,
     slots: HashMap<(Kind, PathBuf), Slot>,
-    roots: HashMap<PathBuf, PathBuf>,
+    /// For each open file, its project root and the package folders it needs, found once since both mean looking at the disk.
+    roots: HashMap<PathBuf, (PathBuf, Vec<PathBuf>)>,
     news: Vec<(Kind, PathBuf, News)>,
     seen: HashSet<PathBuf>,
 }
@@ -128,8 +133,18 @@ impl LanguageServers {
         self.seen.clear();
         for ((kind, root), slot) in &mut self.slots {
             let next = match slot {
-                Slot::Installing(program) => match program.try_recv() {
-                    Ok(Ok(program)) => Some(start(*kind, &program, root, ctx)),
+                Slot::Installing(program, includes) => match program.try_recv() {
+                    Ok(Ok(program)) => {
+                        let includes = std::mem::take(includes);
+                        Some(start(
+                            *kind,
+                            program,
+                            root,
+                            includes,
+                            &self.servers_dir,
+                            ctx,
+                        ))
+                    }
                     Ok(Err(reason)) => Some(Slot::Failed(reason)),
                     Err(TryRecvError::Disconnected) => {
                         Some(Slot::Failed("the install stopped".into()))
@@ -159,24 +174,42 @@ impl LanguageServers {
             let Some((kind, language)) = Kind::of(&file.path) else {
                 continue;
             };
-            let root = self
+            let (root, wanted) = self
                 .roots
                 .entry(file.path.clone())
-                .or_insert_with(|| project_root(&file.path))
+                .or_insert_with(|| {
+                    let root = project_root(&file.path);
+                    let wanted = match kind {
+                        Kind::Php => nested_packages(&file.path, &root),
+                        Kind::TypeScript => Vec::new(),
+                    };
+                    (root, wanted)
+                })
                 .clone();
-            let slot = self.slots.entry((kind, root)).or_insert_with(|| {
+            let slot = self.slots.entry((kind, root.clone())).or_insert_with(|| {
                 let (ctx, install, servers_dir) =
                     (ctx.clone(), self.install, self.servers_dir.clone());
-                Slot::Installing(in_background(move || {
+                let program = in_background(move || {
                     let program = install(kind, &servers_dir);
                     ctx.request_repaint();
                     program
-                }))
+                });
+                Slot::Installing(program, wanted.clone())
             });
             self.seen.insert(file.path.clone());
             let source = kind.source();
             match slot {
-                Slot::Installing(_) => {}
+                Slot::Installing(_, includes) => {
+                    add_missing(includes, wanted);
+                }
+                Slot::Running(running)
+                    if wanted.iter().any(|dir| !running.includes.contains(dir)) =>
+                {
+                    let mut includes = std::mem::take(&mut running.includes);
+                    add_missing(&mut includes, wanted);
+                    let program = running.program.clone();
+                    *slot = start(kind, program, &root, includes, &self.servers_dir, ctx);
+                }
                 Slot::Failed(reason) => {
                     file.ask = None;
                     if !file.diagnostics.iter().any(|found| found.source == source) {
@@ -208,7 +241,7 @@ impl LanguageServers {
         self.slots.retain(|(kind, root), slot| {
             let Slot::Running(running) = slot else {
                 return seen.iter().any(|path| {
-                    roots.get(path) == Some(root)
+                    roots.get(path).is_some_and(|(found, _)| found == root)
                         && Kind::of(path).is_some_and(|(found, _)| found == *kind)
                 });
             };
@@ -323,19 +356,73 @@ impl Running {
     }
 }
 
-fn start(kind: Kind, program: &Path, root: &Path, ctx: &egui::Context) -> Slot {
-    let mut command = Command::new(program);
+fn start(
+    kind: Kind,
+    program: PathBuf,
+    root: &Path,
+    includes: Vec<PathBuf>,
+    servers_dir: &Path,
+    ctx: &egui::Context,
+) -> Slot {
+    let mut command = Command::new(&program);
     command.args(kind.arguments());
+    if kind == Kind::Php
+        && let Ok(config) = write_php_config(servers_dir, root, &includes)
+    {
+        command.env("XDG_CONFIG_HOME", config);
+    }
     let ctx = ctx.clone();
     match Server::start(command, root, move || ctx.request_repaint()) {
-        Ok(server) => Slot::Running(Running {
+        Ok(server) => Slot::Running(Box::new(Running {
             server,
+            program,
+            includes,
             documents: HashMap::new(),
             asked: HashMap::new(),
             idle_since: None,
-        }),
+        })),
         Err(err) => Slot::Failed(err.to_string()),
     }
+}
+
+/// The PHP server skips folders git ignores, which hides the `vendor` folder of a theme or plugin that has its own Composer packages, and it then reports those classes as missing. It only takes a list of extra folders from a config file, read when it starts. That file is kept here, in the app's own folder, so nothing is written into the project. Returns the folder to point the server's config lookup at.
+fn write_php_config(
+    servers_dir: &Path,
+    root: &Path,
+    includes: &[PathBuf],
+) -> std::io::Result<PathBuf> {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(root, &mut hasher);
+    let name = format!("{:016x}", std::hash::Hasher::finish(&hasher));
+    let config = servers_dir.join("phpantom-config").join(name);
+    let folder = config.join("phpantom_lsp");
+    std::fs::create_dir_all(&folder)?;
+    let quoted: Vec<String> = includes
+        .iter()
+        .map(|dir| Value::from(dir.to_string_lossy()).to_string())
+        .collect();
+    let text = format!("[indexing]\ninclude = [{}]\n", quoted.join(", "));
+    std::fs::write(folder.join(".phpantom.toml"), text)?;
+    Ok(config)
+}
+
+fn add_missing(includes: &mut Vec<PathBuf>, wanted: Vec<PathBuf>) {
+    for dir in wanted {
+        if !includes.contains(&dir) {
+            includes.push(dir);
+        }
+    }
+}
+
+/// The `vendor` folder of the innermost Composer project that holds a file, when that project is nested inside the project root. Outer ones are left to the server, which finds the project's main packages by itself, and listing those again costs memory.
+fn nested_packages(file: &Path, root: &Path) -> Vec<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root && dir.starts_with(root))
+        .map(|dir| dir.join("vendor"))
+        .find(|vendor| vendor.join("autoload.php").is_file())
+        .into_iter()
+        .collect()
 }
 
 /// The repository that holds the file, or the file's own folder outside one.
@@ -358,6 +445,7 @@ mod tests {
 use strict;
 chdir($0 =~ s{/[^/]*$}{}r);
 $| = 1;
+open(my $started, '>>', 'started'); print $started ($ENV{XDG_CONFIG_HOME} // ''), "\n"; close $started;
 my %reply = (
     'initialize' => '{"capabilities":{"completionProvider":{"triggerCharacters":[".",">"]},"hoverProvider":true,"definitionProvider":true,"diagnosticProvider":{}}}',
     'textDocument/diagnostic' => '{"kind":"full","items":[{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},"severity":1,"message":"Type error."}]}',
@@ -555,5 +643,60 @@ while (sysread(STDIN, my $chunk, 65536)) {
         );
         let loose = std::env::temp_dir().join("tyme-term-no-repo-here/a.ts");
         assert_eq!(project_root(&loose), loose.parent().unwrap());
+    }
+
+    #[test]
+    fn a_php_server_is_told_about_packages_nested_in_the_project() {
+        let dir = fixture("lsp-nested-packages");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        for part in ["themes/a", "plugins/b"] {
+            fs::create_dir_all(dir.join(part).join("vendor")).unwrap();
+            fs::create_dir_all(dir.join(part).join("src")).unwrap();
+            fs::write(dir.join(part).join("vendor/autoload.php"), "<?php").unwrap();
+            fs::write(dir.join(part).join("src/x.php"), "<?php\n").unwrap();
+        }
+        fs::create_dir_all(dir.join("vendor")).unwrap();
+        fs::write(dir.join("vendor/autoload.php"), "<?php").unwrap();
+        let theme = dir.join("themes/a/src/x.php");
+        fs::create_dir_all(dir.join("themes/vendor")).unwrap();
+        fs::write(dir.join("themes/vendor/autoload.php"), "<?php").unwrap();
+        assert_eq!(nested_packages(&theme, &dir), [dir.join("themes/a/vendor")]);
+        assert!(nested_packages(&dir.join("index.php"), &dir).is_empty());
+
+        let mut servers = servers(&dir, fake_server);
+        let open = |path: PathBuf| OpenFile::open(path, "x.php".into()).unwrap();
+        let mut files = vec![open(theme)];
+        frames(&mut servers, &mut files, |files| {
+            files[0].triggers.is_some()
+        });
+        let config = |started: &str| {
+            let folder = started.lines().last().unwrap().to_owned();
+            fs::read_to_string(Path::new(&folder).join("phpantom_lsp/.phpantom.toml")).unwrap()
+        };
+        let started = fs::read_to_string(dir.join("started")).unwrap();
+        assert_eq!(started.lines().count(), 1);
+        let expected = format!(
+            "[indexing]\ninclude = [\"{}\"]\n",
+            dir.join("themes/a/vendor").display()
+        );
+        assert_eq!(config(&started), expected);
+
+        files.push(open(dir.join("plugins/b/src/x.php")));
+        files[1].triggers = None;
+        frames(&mut servers, &mut files, |files| {
+            files[1].triggers.is_some()
+        });
+        let started = fs::read_to_string(dir.join("started")).unwrap();
+        assert_eq!(started.lines().count(), 2);
+        assert!(config(&started).contains("plugins/b/vendor"));
+        assert!(config(&started).contains("themes/a/vendor"));
+        frames(&mut servers, &mut files, |_| true);
+        assert_eq!(
+            fs::read_to_string(dir.join("started"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
     }
 }
