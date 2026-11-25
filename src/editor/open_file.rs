@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use super::command::word_at;
 use super::command::{self, Command};
 use super::diagnostics::{self, Diagnostic};
 use super::document::{After, Edit, Kind};
@@ -12,7 +13,7 @@ use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
-use crate::lsp::protocol::Location;
+use crate::lsp::protocol::{Action, FileEdits, Location, TextEdit};
 use crate::lsp::{Answer, Ask};
 
 pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
@@ -61,6 +62,12 @@ pub struct OpenFile {
     pub hover: Option<(usize, String)>,
     /// A definition in another file, waiting for the app to open it.
     pub goto: Option<Location>,
+    /// Changes a server wants made, waiting for the tab to apply them, since they can reach other files.
+    pub edits: Option<FileEdits>,
+    /// The new name being typed for the symbol at the cursor.
+    pub renaming: Option<String>,
+    /// What a server offered to do at the cursor, and which offer is highlighted.
+    pub actions: Option<(Vec<Action>, usize)>,
     pub mode: ViewMode,
     pub notice: Notice,
     pub pending: Option<Backups>,
@@ -112,6 +119,9 @@ impl OpenFile {
             suggestions: None,
             hover: None,
             goto: None,
+            edits: None,
+            renaming: None,
+            actions: None,
             diagnostics: Vec::new(),
             lint_due: true,
             edited: Instant::now(),
@@ -175,6 +185,10 @@ impl OpenFile {
                 self.suggestions = suggestions.filter(fits);
             }
             Some(Answer::Hover { at, text }) => self.hover = Some((at, text)),
+            Some(Answer::Edits(edits)) => self.edits = Some(edits),
+            Some(Answer::Actions(offered)) if !offered.is_empty() => {
+                self.actions = Some((offered, 0));
+            }
             Some(Answer::Definition(found)) => {
                 let Some(location) = found.into_iter().next() else {
                     return;
@@ -187,6 +201,39 @@ impl OpenFile {
             }
             _ => {}
         }
+    }
+
+    /// Opens the rename field with the name at the cursor in it.
+    pub fn start_rename(&mut self) {
+        let rope = self.doc.rope();
+        let word = word_at(rope, self.doc.primary().head);
+        let name = rope.slice(word).to_string();
+        let named = name.chars().all(super::suggest::is_word)
+            && name.starts_with(|first: char| !first.is_ascii_digit());
+        if named {
+            self.renaming = Some(name);
+        }
+    }
+
+    /// Carries out the highlighted offer: its changes are applied if the server sent them, and asked for otherwise.
+    pub fn choose_action(&mut self, index: usize) {
+        let Some((mut offered, _)) = self.actions.take() else {
+            return;
+        };
+        if index >= offered.len() {
+            return;
+        }
+        let action = offered.swap_remove(index);
+        match action.edits {
+            Some(edits) => self.edits = Some(edits),
+            None => self.ask = Some(Ask::Resolve(action)),
+        }
+    }
+
+    /// Makes a server's replacements in this file as one undoable edit.
+    pub fn apply_edits(&mut self, edits: &[TextEdit]) {
+        let applied = apply(&mut self.doc, edits);
+        self.absorb(&applied);
     }
 
     /// Moves the cursor to a line and UTF-16 column and scrolls there.
@@ -347,6 +394,28 @@ impl OpenFiles {
     pub fn has_unsaved(&self) -> bool {
         self.files.iter().any(OpenFile::dirty)
     }
+}
+
+/// Makes a server's replacements in a file that isn't open, straight on disk.
+pub fn apply_to_disk(path: &Path, edits: &[TextEdit]) -> io::Result<()> {
+    let mut document = Document::new(&fs::read_to_string(path)?);
+    apply(&mut document, edits);
+    fs::write(path, document.text())
+}
+
+fn apply(document: &mut Document, edits: &[TextEdit]) -> Vec<Applied> {
+    let rope = document.rope();
+    let place = |(line, column): (usize, usize)| {
+        diagnostics::char_index(rope, line.min(rope.len_lines() - 1), column)
+    };
+    let edits = edits
+        .iter()
+        .map(|edit| Edit {
+            range: place(edit.start)..place(edit.end).max(place(edit.start)),
+            text: edit.text.clone(),
+        })
+        .collect();
+    document.edit(Kind::Other, edits, After::Mapped)
 }
 
 pub fn is_markdown(path: &Path) -> bool {
@@ -672,5 +741,47 @@ mod tests {
         file.set_text("x");
         assert_eq!(file.save(&dir, "s4").unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read_to_string(&path).unwrap(), "x");
+    }
+
+    #[test]
+    fn server_edits_apply_to_open_files_and_to_files_on_disk() {
+        let dir = fixture("open-file-server-edits");
+        let path = dir.join("a.ts");
+        fs::write(&path, "const old = 1;\nuse(old);\n").unwrap();
+        let edit = |line, text: &str| TextEdit {
+            start: (line, if line == 0 { 6 } else { 4 }),
+            end: (line, if line == 0 { 9 } else { 7 }),
+            text: text.to_owned(),
+        };
+        let edits = [edit(1, "fresh"), edit(0, "fresh")];
+        apply_to_disk(&path, &edits).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "const fresh = 1;\nuse(fresh);\n"
+        );
+
+        let mut file = OpenFile::open(path, "a.ts".into()).unwrap();
+        let back = [edit(0, "x"), edit(1, "x")];
+        file.apply_edits(&back[..1]);
+        assert_eq!(file.text(), "const xsh = 1;\nuse(fresh);\n");
+        assert!(file.dirty());
+        file.run(Command::Undo);
+        assert!(!file.dirty());
+        assert!(apply_to_disk(&dir.join("missing.ts"), &edits).is_err());
+    }
+
+    #[test]
+    fn renaming_starts_from_the_name_at_the_cursor() {
+        let dir = fixture("open-file-rename");
+        let path = dir.join("a.ts");
+        fs::write(&path, "const total = 1;").unwrap();
+        let mut file = OpenFile::open(path, "a.ts".into()).unwrap();
+        file.doc.set_selections(vec![Selection::caret(8)]);
+        file.start_rename();
+        assert_eq!(file.renaming.as_deref(), Some("total"));
+        file.renaming = None;
+        file.doc.set_selections(vec![Selection::caret(14)]);
+        file.start_rename();
+        assert_eq!(file.renaming, None);
     }
 }

@@ -17,7 +17,7 @@ use crate::editor::diagnostics::{self, Diagnostic};
 use crate::editor::format::Formatter;
 use crate::editor::lint::Linter;
 use crate::editor::merge::{self, claude_command, merge_prompt, merge_succeeded};
-use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome};
+use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome, apply_to_disk};
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
 use crate::input::completion_list::CompletionList;
@@ -28,7 +28,7 @@ use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
 use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::layout::TabId;
 use crate::lsp::LanguageServers;
-use crate::lsp::protocol::Location;
+use crate::lsp::protocol::{FileEdits, Location};
 use crate::project_files;
 use crate::render::file_pane::{self, PaneAction};
 use crate::render::fonts::TermFonts;
@@ -374,6 +374,9 @@ impl Tab {
 
     /// Returns true when the shown file's close button was clicked; closing may need a prompt, which App owns.
     pub fn show_pane(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) -> bool {
+        if let Some(edits) = self.files.shown_mut().and_then(|file| file.edits.take()) {
+            self.apply_edits(edits);
+        }
         let Some(file) = self.files.shown_mut() else {
             return false;
         };
@@ -625,6 +628,24 @@ impl Tab {
 
     pub fn files_mut(&mut self) -> &mut OpenFiles {
         &mut self.files
+    }
+
+    /// Makes a server's changes: in the editor for files open in this tab, where they can be undone, and on disk for the rest.
+    fn apply_edits(&mut self, edits: FileEdits) {
+        let mut failed = None;
+        for (path, edits) in edits {
+            match self.files.files.iter_mut().find(|file| file.path == path) {
+                Some(file) => file.apply_edits(&edits),
+                None => {
+                    if let Err(err) = apply_to_disk(&path, &edits) {
+                        failed = Some(format!("Couldn't change {}: {err}", path.display()));
+                    }
+                }
+            }
+        }
+        if let (Some(reason), Some(file)) = (failed, self.files.shown_mut()) {
+            file.notice = Notice::MergeFailed(reason);
+        }
     }
 
     /// A definition the shown file wants opened, which only the app can do since it owns opening files.

@@ -83,7 +83,7 @@ pub fn show(
         response.surrender_focus();
     } else if response.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(id, HOLD_FOCUS));
-    } else if !finding {
+    } else if !finding && file.renaming.is_none() {
         response.request_focus();
     }
     if close {
@@ -407,5 +407,30 @@ mod tests {
         }]));
         frame(&ctx, &mut file, Vec::new());
         assert_eq!(file.doc.primary().head, 1);
+    }
+
+    #[test]
+    fn rename_asks_the_server_with_the_typed_name() {
+        use crate::lsp::Ask;
+        let mut file = open("rename", "const total = 1;\n");
+        let ctx = Context::default();
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        file.doc.set_selections(vec![Selection::caret(8)]);
+        frame(&ctx, &mut file, vec![press(Key::F2, Modifiers::NONE)]);
+        assert_eq!(file.renaming.as_deref(), Some("total"));
+        frame(&ctx, &mut file, Vec::new());
+        file.renaming = Some("sum".into());
+        frame(&ctx, &mut file, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(file.ask.take(), Some(Ask::Rename(8, "sum".into())));
+        assert_eq!(file.renaming, None);
+        assert_eq!(file.text(), "const total = 1;\n");
+
+        frame(
+            &ctx,
+            &mut file,
+            vec![press(Key::Period, Modifiers::COMMAND)],
+        );
+        assert_eq!(file.ask.take(), Some(Ask::Actions(0, 16)));
     }
 }

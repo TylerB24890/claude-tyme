@@ -73,13 +73,22 @@ pub fn initialize(id: u64, root: &Path) -> Value {
             "workspaceFolders": [{ "uri": file_uri(root), "name": name.unwrap_or_default() }],
             "capabilities": {
                 "general": { "positionEncodings": ["utf-16"] },
+                "workspace": { "workspaceEdit": { "documentChanges": true } },
                 "textDocument": {
                     "synchronization": { "didSave": false },
                     "publishDiagnostics": { "relatedInformation": false },
                     "diagnostic": { "dynamicRegistration": false },
                     "completion": { "completionItem": { "snippetSupport": false } },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
-                    "definition": { "linkSupport": false }
+                    "definition": { "linkSupport": false },
+                    "rename": { "prepareSupport": false },
+                    "formatting": { "dynamicRegistration": false },
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": ["quickfix", "refactor", "source"] }
+                        },
+                        "resolveSupport": { "properties": ["edit"] }
+                    }
                 }
             }
         }),
@@ -136,6 +145,149 @@ pub fn position_request(id: u64, method: &str, path: &Path, line: usize, column:
             "position": { "line": line, "character": column }
         }),
     )
+}
+
+/// A place in a document as servers address it: a line and a column in UTF-16 units.
+pub type Position = (usize, usize);
+
+fn position(at: Position) -> Value {
+    json!({ "line": at.0, "character": at.1 })
+}
+
+pub fn rename_request(id: u64, path: &Path, at: Position, name: &str) -> Value {
+    request(
+        id,
+        "textDocument/rename",
+        json!({
+            "textDocument": { "uri": file_uri(path) },
+            "position": position(at),
+            "newName": name
+        }),
+    )
+}
+
+pub fn formatting_request(id: u64, path: &Path, indent: &str) -> Value {
+    let options = json!({ "tabSize": indent.len().max(1), "insertSpaces": indent != "\t" });
+    request(
+        id,
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": file_uri(path) }, "options": options }),
+    )
+}
+
+/// Asks what can be done about a stretch of text: fixes for its problems and rewrites the server offers there.
+pub fn code_action_request(id: u64, path: &Path, start: Position, end: Position) -> Value {
+    request(
+        id,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": file_uri(path) },
+            "range": { "start": position(start), "end": position(end) },
+            "context": { "diagnostics": [] }
+        }),
+    )
+}
+
+/// One replacement in a document.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextEdit {
+    pub start: Position,
+    pub end: Position,
+    pub text: String,
+}
+
+/// The replacements a server wants made, grouped by file.
+pub type FileEdits = Vec<(PathBuf, Vec<TextEdit>)>;
+
+/// Reads a list of replacements for one document, as formatting answers with.
+pub fn text_edits(edits: &Value) -> Vec<TextEdit> {
+    let number = |value: &Value, pointer: &str| Some(value.pointer(pointer)?.as_u64()? as usize);
+    let read = |edit: &Value| {
+        Some(TextEdit {
+            start: (
+                number(edit, "/range/start/line")?,
+                number(edit, "/range/start/character")?,
+            ),
+            end: (
+                number(edit, "/range/end/line")?,
+                number(edit, "/range/end/character")?,
+            ),
+            text: edit.get("newText")?.as_str()?.to_owned(),
+        })
+    };
+    edits
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(read)
+        .collect()
+}
+
+/// Reads a workspace edit, which servers write either as a map from file to replacements or as a list of documents with theirs.
+pub fn workspace_edit(edit: &Value) -> FileEdits {
+    let mut files: FileEdits = Vec::new();
+    let mut add = |uri: Option<&str>, edits: &Value| {
+        let Some(path) = uri.and_then(uri_path) else {
+            return;
+        };
+        let found = text_edits(edits);
+        match files.iter_mut().find(|(known, _)| *known == path) {
+            Some((_, all)) => all.extend(found),
+            None => files.push((path, found)),
+        }
+    };
+    for change in edit
+        .get("documentChanges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let uri = change.pointer("/textDocument/uri").and_then(Value::as_str);
+        add(uri, change.get("edits").unwrap_or(&Value::Null));
+    }
+    for (uri, edits) in edit
+        .get("changes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        add(Some(uri), edits);
+    }
+    files.retain(|(_, edits)| !edits.is_empty());
+    files
+}
+
+/// Something a server offers to do at a place in the code.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Action {
+    pub title: String,
+    /// The changes it makes, when the server sent them up front. Otherwise the server is asked for them once the action is chosen.
+    pub edits: Option<FileEdits>,
+    raw: Value,
+}
+
+impl Action {
+    pub fn resolve_request(&self, id: u64) -> Value {
+        request(id, "codeAction/resolve", self.raw.clone())
+    }
+}
+
+/// Reads a code action answer. Entries that are bare commands are left out, since running a server's command is not something this editor does.
+pub fn actions(response: &Value) -> Vec<Action> {
+    let read = |action: &Value| {
+        let title = action.get("title")?.as_str()?.to_owned();
+        if action.get("command").is_some_and(Value::is_string) {
+            return None;
+        }
+        let edits = action.get("edit").map(workspace_edit);
+        Some(Action {
+            title,
+            edits,
+            raw: action.clone(),
+        })
+    };
+    let listed = response.get("result").and_then(Value::as_array);
+    listed.into_iter().flatten().filter_map(read).collect()
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -458,5 +610,62 @@ mod tests {
         let many = json!({ "result": [{ "uri": "file:///p/a.ts", "range": range }, { "targetUri": "file:///p/a.ts", "targetSelectionRange": range }] });
         assert_eq!(locations(&many), [expected.clone(), expected]);
         assert!(locations(&json!({ "result": null })).is_empty());
+    }
+
+    #[test]
+    fn workspace_edits_are_read_in_either_shape() {
+        let edit = |text: &str| json!({ "range": { "start": { "line": 1, "character": 2 }, "end": { "line": 1, "character": 5 } }, "newText": text });
+        let by_file = json!({ "changes": { "file:///p/a.ts": [edit("x"), edit("y")], "file:///p/b.ts": [] } });
+        let found = workspace_edit(&by_file);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, Path::new("/p/a.ts"));
+        let first = TextEdit {
+            start: (1, 2),
+            end: (1, 5),
+            text: "x".into(),
+        };
+        assert_eq!(found[0].1[0], first);
+        let by_document = json!({ "documentChanges": [
+            { "textDocument": { "uri": "file:///p/a.ts", "version": 3 }, "edits": [edit("x")] },
+            { "kind": "rename", "oldUri": "file:///p/a.ts", "newUri": "file:///p/c.ts" },
+            { "textDocument": { "uri": "file:///p/a.ts" }, "edits": [edit("z")] }
+        ] });
+        let found = workspace_edit(&by_document);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.len(), 2);
+        assert!(workspace_edit(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn code_actions_keep_their_edits_and_drop_bare_commands() {
+        let response = json!({ "result": [
+            { "title": "Add import", "kind": "quickfix", "edit": { "changes": { "file:///p/a.ts": [
+                { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "import x;\n" }
+            ] } } },
+            { "title": "Extract function", "kind": "refactor.extract", "data": { "id": 7 } },
+            { "title": "Run a command", "command": "server.doThing" }
+        ] });
+        let found = actions(&response);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].edits.as_ref().unwrap()[0].1[0].text, "import x;\n");
+        assert_eq!(found[1].edits, None);
+        let resolve = found[1].resolve_request(9);
+        assert_eq!(resolve["method"], "codeAction/resolve");
+        assert_eq!(resolve["params"]["data"]["id"], 7);
+        assert!(actions(&json!({ "result": null })).is_empty());
+    }
+
+    #[test]
+    fn formatting_follows_the_files_indentation() {
+        let tabs = formatting_request(4, Path::new("/p/a.php"), "\t");
+        assert_eq!(
+            tabs["params"]["options"],
+            json!({ "tabSize": 1, "insertSpaces": false })
+        );
+        let spaces = formatting_request(4, Path::new("/p/a.ts"), "  ");
+        assert_eq!(
+            spaces["params"]["options"],
+            json!({ "tabSize": 2, "insertSpaces": true })
+        );
     }
 }

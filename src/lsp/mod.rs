@@ -11,11 +11,14 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use serde_json::Value;
 
+use crate::editor::assist::indent_unit;
 use crate::editor::diagnostics::{self, Diagnostic};
 use crate::editor::open_file::OpenFile;
 use crate::editor::project_tool;
 use crate::tab::in_background;
-use protocol::{Completion, Location, diagnostic_request, did_change, did_close, did_open};
+use protocol::{
+    Action, Completion, FileEdits, Location, diagnostic_request, did_change, did_close, did_open,
+};
 use server::Server;
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -58,19 +61,35 @@ impl Kind {
 }
 
 /// Something the editor wants to know about a place in a file, given as a character offset.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Ask {
     Completion(usize),
     Hover(usize),
     Definition(usize),
+    /// Rename the symbol at an offset to a new name, everywhere it is used.
+    Rename(usize, String),
+    /// What the server offers to do about a range of text.
+    Actions(usize, usize),
+    /// The changes an action makes, for one the server listed without them.
+    Resolve(Action),
+    Format,
 }
 
 /// A server's reply to an `Ask`. The offset is the one that was asked about, so the editor can drop a reply that arrives after the cursor has moved on.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Answer {
-    Completion { at: usize, items: Vec<Completion> },
-    Hover { at: usize, text: String },
+    Completion {
+        at: usize,
+        items: Vec<Completion>,
+    },
+    Hover {
+        at: usize,
+        text: String,
+    },
     Definition(Vec<Location>),
+    Actions(Vec<Action>),
+    /// Changes to make, possibly across several files.
+    Edits(FileEdits),
 }
 
 type Install = fn(Kind, &Path) -> Result<PathBuf, String>;
@@ -296,17 +315,37 @@ impl Running {
         let Some(ask) = file.ask.take() else {
             return;
         };
-        let (method, capability, at) = match ask {
-            Ask::Completion(at) => ("textDocument/completion", "completionProvider", at),
-            Ask::Hover(at) => ("textDocument/hover", "hoverProvider", at),
-            Ask::Definition(at) => ("textDocument/definition", "definitionProvider", at),
+        let rope = file.doc.rope();
+        let place = |at: usize| diagnostics::position(rope, at);
+        let id = self.server.next_id();
+        let (capability, request) = match &ask {
+            Ask::Completion(at) | Ask::Hover(at) | Ask::Definition(at) => {
+                let (method, capability) = match ask {
+                    Ask::Completion(_) => ("textDocument/completion", "completionProvider"),
+                    Ask::Hover(_) => ("textDocument/hover", "hoverProvider"),
+                    _ => ("textDocument/definition", "definitionProvider"),
+                };
+                let (line, column) = place(*at);
+                let request = protocol::position_request(id, method, &file.path, line, column);
+                (capability, request)
+            }
+            Ask::Rename(at, name) => (
+                "renameProvider",
+                protocol::rename_request(id, &file.path, place(*at), name),
+            ),
+            Ask::Actions(start, end) => (
+                "codeActionProvider",
+                protocol::code_action_request(id, &file.path, place(*start), place(*end)),
+            ),
+            Ask::Resolve(action) => ("codeActionProvider", action.resolve_request(id)),
+            Ask::Format => (
+                "documentFormattingProvider",
+                protocol::formatting_request(id, &file.path, &indent_unit(rope)),
+            ),
         };
         if !self.server.supports(capability) {
             return;
         }
-        let (line, column) = diagnostics::position(file.doc.rope(), at);
-        let id = self.server.next_id();
-        let request = protocol::position_request(id, method, &file.path, line, column);
         self.server.send(request);
         self.asked.insert(id, Asked::About(file.path.clone(), ask));
     }
@@ -349,6 +388,17 @@ impl Running {
                         text: protocol::hover_text(message)?,
                     },
                     Ask::Definition(_) => Answer::Definition(protocol::locations(message)),
+                    Ask::Actions(..) => Answer::Actions(protocol::actions(message)),
+                    Ask::Rename(..) => {
+                        Answer::Edits(protocol::workspace_edit(message.get("result")?))
+                    }
+                    Ask::Resolve(_) => {
+                        Answer::Edits(protocol::workspace_edit(message.pointer("/result/edit")?))
+                    }
+                    Ask::Format => {
+                        let edits = protocol::text_edits(message.get("result")?);
+                        Answer::Edits(vec![(path.clone(), edits)])
+                    }
                 };
                 (path, News::Answer(answer))
             }
@@ -447,11 +497,15 @@ chdir($0 =~ s{/[^/]*$}{}r);
 $| = 1;
 open(my $started, '>>', 'started'); print $started ($ENV{XDG_CONFIG_HOME} // ''), "\n"; close $started;
 my %reply = (
-    'initialize' => '{"capabilities":{"completionProvider":{"triggerCharacters":[".",">"]},"hoverProvider":true,"definitionProvider":true,"diagnosticProvider":{}}}',
+    'initialize' => '{"capabilities":{"completionProvider":{"triggerCharacters":[".",">"]},"hoverProvider":true,"definitionProvider":true,"diagnosticProvider":{},"renameProvider":true,"documentFormattingProvider":true,"codeActionProvider":{"resolveProvider":true}}}',
     'textDocument/diagnostic' => '{"kind":"full","items":[{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},"severity":1,"message":"Type error."}]}',
     'textDocument/completion' => '{"items":[{"label":"beta","sortText":"2"},{"label":"alpha","sortText":"1","detail":"const alpha: 1"}]}',
     'textDocument/hover' => '{"contents":{"kind":"markdown","value":"const a: number"}}',
     'textDocument/definition' => '[{"uri":"file:///p/other.ts","range":{"start":{"line":4,"character":2},"end":{"line":4,"character":3}}}]',
+    'textDocument/rename' => '{"changes":{"file:///p/other.ts":[{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},"newText":"renamed"}]}}',
+    'textDocument/formatting' => '[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"  "}]',
+    'textDocument/codeAction' => '[{"title":"Fix it","data":1}]',
+    'codeAction/resolve' => '{"title":"Fix it","edit":{"changes":{"file:///p/other.ts":[{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":0}},"newText":"fixed"}]}}}',
     'shutdown' => 'null',
 );
 sub say_json { my ($json) = @_; print "Content-Length: " . length($json) . "\r\n\r\n$json"; }
@@ -597,7 +651,39 @@ while (sysread(STDIN, my $chunk, 65536)) {
             (Path::new("/p/other.ts"), 4)
         );
 
-        let sent = received(&dir, "textDocument/definition");
+        files[0].ask = Some(Ask::Rename(6, "renamed".into()));
+        frames(&mut servers, &mut files, |files| files[0].answer.is_some());
+        let Some(Answer::Edits(edits)) = files[0].answer.take() else {
+            panic!("expected edits");
+        };
+        assert_eq!(edits[0].0, Path::new("/p/other.ts"));
+        assert_eq!(edits[0].1[0].text, "renamed");
+
+        files[0].ask = Some(Ask::Format);
+        frames(&mut servers, &mut files, |files| files[0].answer.is_some());
+        let Some(Answer::Edits(edits)) = files[0].answer.take() else {
+            panic!("expected formatting edits");
+        };
+        assert_eq!(edits[0].0, files[0].path);
+        assert_eq!(edits[0].1.len(), 1);
+
+        files[0].ask = Some(Ask::Actions(0, 5));
+        frames(&mut servers, &mut files, |files| files[0].answer.is_some());
+        let Some(Answer::Actions(found)) = files[0].answer.take() else {
+            panic!("expected actions");
+        };
+        assert_eq!(
+            (found[0].title.as_str(), &found[0].edits),
+            ("Fix it", &None)
+        );
+        files[0].ask = Some(Ask::Resolve(found[0].clone()));
+        frames(&mut servers, &mut files, |files| files[0].answer.is_some());
+        let Some(Answer::Edits(edits)) = files[0].answer.take() else {
+            panic!("expected the action's edits");
+        };
+        assert_eq!(edits[0].1[0].text, "fixed");
+
+        let sent = received(&dir, "codeAction/resolve");
         let changed = sent.find("textDocument/didChange").unwrap();
         let asked = sent.find("textDocument/completion").unwrap();
         assert!(changed < asked);

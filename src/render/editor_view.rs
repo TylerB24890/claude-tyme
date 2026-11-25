@@ -132,6 +132,10 @@ pub fn show(
             if let Some(chosen) = suggestions(ui, id, file, &layout) {
                 file.accept_suggestion(chosen);
             }
+            if let Some(chosen) = offered_actions(ui, id, file, &layout) {
+                file.choose_action(chosen);
+            }
+            rename_field(ui, id, file, &layout);
             if std::mem::take(&mut file.reveal) {
                 let caret = caret_rect(ui, file, &layout, file.doc.primary().head);
                 let margin = egui::vec2(digit * 4.0, row_height);
@@ -187,11 +191,15 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
                 modifiers,
                 ..
             } => {
-                if suggestion_key(file, key, modifiers) {
+                if suggestion_key(file, key, modifiers) || action_key(file, key, modifiers) {
                     continue;
                 }
                 if key == Key::F12 {
                     file.ask = Some(Ask::Definition(file.doc.primary().head));
+                } else if key == Key::F2 {
+                    file.start_rename();
+                } else if modifiers.command && key == Key::Period {
+                    ask_for_actions(file);
                 } else if modifiers.command && key == Key::F {
                     open_find(file);
                     ui.data_mut(|data| data.insert_temp(find_field_id(id), ()));
@@ -231,6 +239,41 @@ fn suggestion_key(file: &mut OpenFile, key: Key, modifiers: Modifiers) -> bool {
         _ => return false,
     }
     true
+}
+
+/// While the list of offered actions is open it takes the same keys the completion list does.
+fn action_key(file: &mut OpenFile, key: Key, modifiers: Modifiers) -> bool {
+    let Some((offered, selected)) = &mut file.actions else {
+        return false;
+    };
+    if modifiers.any() {
+        return false;
+    }
+    let count = offered.len() as isize;
+    match key {
+        Key::ArrowDown => *selected = (*selected as isize + 1).rem_euclid(count) as usize,
+        Key::ArrowUp => *selected = (*selected as isize - 1).rem_euclid(count) as usize,
+        Key::Enter | Key::Tab => {
+            let chosen = *selected;
+            file.choose_action(chosen);
+        }
+        Key::Escape => file.actions = None,
+        _ => {
+            file.actions = None;
+            return false;
+        }
+    }
+    true
+}
+
+/// Asks what the server can do about the selection, or about the cursor's line when nothing is selected, which is where a problem's fix is offered.
+fn ask_for_actions(file: &mut OpenFile) {
+    let rope = file.doc.rope();
+    let range = file.doc.primary().range();
+    let line = rope.char_to_line(range.start);
+    let whole_line = rope.line_to_char(line)..rope.line_to_char(line) + line_len(rope, line);
+    let range = if range.is_empty() { whole_line } else { range };
+    file.ask = Some(Ask::Actions(range.start, range.end));
 }
 
 /// Returns false when nothing is selected, in which case the clipboard is left alone.
@@ -378,6 +421,15 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
     } else if response.double_clicked() {
         let word = word_at(rope, at);
         selections = vec![Selection::new(word.start, word.end)];
+    } else if ui.input(|input| input.pointer.secondary_pressed()) {
+        let inside = selections
+            .iter()
+            .any(|selection| selection.range().contains(&at));
+        if inside {
+            return;
+        }
+        response.request_focus();
+        selections = vec![Selection::caret(at)];
     } else if pressed {
         response.request_focus();
         if modifiers.command {
@@ -533,6 +585,86 @@ fn menu(ui: &mut egui::Ui, file: &mut OpenFile) {
     ui.separator();
     if ui.button("Select All").clicked() {
         file.run(Command::SelectAll);
+    }
+    ui.separator();
+    if ui.button("Go to Definition").clicked() {
+        file.ask = Some(Ask::Definition(file.doc.primary().head));
+    }
+    if ui.button("Rename Symbol…").clicked() {
+        file.start_rename();
+    }
+    if ui.button("Quick Fix…").clicked() {
+        ask_for_actions(file);
+    }
+    if ui.button("Format Document").clicked() {
+        file.ask = Some(Ask::Format);
+    }
+}
+
+/// Draws the list of things the server offered to do at the cursor. Returns the index of one that was clicked.
+fn offered_actions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout) -> Option<usize> {
+    let (offered, selected) = file.actions.as_ref()?;
+    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let mut clicked = None;
+    egui::Area::new(id.with("actions"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(caret.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                for (index, action) in offered.iter().enumerate() {
+                    if ui
+                        .selectable_label(index == *selected, &action.title)
+                        .clicked()
+                    {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// The field for a symbol's new name, shown at the cursor. Return renames, and Escape or clicking away cancels.
+fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
+    if file.renaming.is_none() {
+        return;
+    }
+    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let Some(name) = &mut file.renaming else {
+        return;
+    };
+    let field_id = id.with("rename");
+    let mut done = None;
+    egui::Area::new(field_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(caret.left_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .id(field_id)
+                        .font(layout.font.clone())
+                        .desired_width(240.0),
+                );
+                let opened = ui.data_mut(|data| {
+                    let seen = data.get_temp::<()>(field_id).is_some();
+                    data.insert_temp(field_id, ());
+                    !seen
+                });
+                if opened {
+                    field.request_focus();
+                } else if field.lost_focus() {
+                    done = Some(ui.input(|input| input.key_pressed(Key::Enter)));
+                }
+            });
+        });
+    let Some(accepted) = done else {
+        return;
+    };
+    ui.data_mut(|data| data.remove_temp::<()>(field_id));
+    let name = file.renaming.take().unwrap_or_default();
+    if accepted && !name.trim().is_empty() {
+        file.ask = Some(Ask::Rename(file.doc.primary().head, name.trim().to_owned()));
     }
 }
 
