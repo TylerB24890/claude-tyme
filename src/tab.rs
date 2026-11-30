@@ -712,8 +712,16 @@ impl Tab {
 
     fn apply(&mut self, ctx: &egui::Context, routed: Route) {
         match routed {
-            Route::Pty(bytes) | Route::Handoff(bytes) => self.write_input(bytes),
-            Route::EscToClaude => self.write_input(b"\x1b".to_vec()),
+            Route::Pty(bytes) | Route::Handoff(bytes) => {
+                if self.mode.is_claude() && bytes == b"\x1b" && self.interrupt() {
+                    self.mode = self.mode.next(&ModeEvent::Handoff);
+                }
+                self.write_input(bytes);
+            }
+            Route::EscToClaude => {
+                self.interrupt();
+                self.write_input(b"\x1b".to_vec());
+            }
             Route::Submit => self.submit(ctx),
             Route::ClearBox => {
                 self.input.take();
@@ -843,6 +851,16 @@ impl Tab {
         {
             self.input.replace(ctx, range, &text);
         }
+    }
+
+    /// Claude Code runs no Stop hook when Escape interrupts a turn, so nothing else would end Working.
+    /// It also puts the cancelled prompt back in its own input, so the box hands over to Claude rather than prepend that text to the next submit.
+    fn interrupt(&mut self) -> bool {
+        let working = self.activity == Activity::Working;
+        if working {
+            self.activity = Activity::Idle;
+        }
+        working
     }
 
     fn write_input(&mut self, bytes: Vec<u8>) {
