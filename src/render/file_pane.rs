@@ -5,10 +5,10 @@ use eframe::egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
-use crate::editor::document::Selection;
+use crate::editor::document::{Selection, char_index};
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
-use crate::render::editor_view::{self, find_field_id, step_find};
+use crate::render::editor_view::{self, find_field_id};
 use crate::render::theme::{ERROR, STATUS_COLOR, WARNING};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
@@ -165,7 +165,7 @@ fn find_bar(ui: &mut egui::Ui, id: egui::Id, file: &mut OpenFile) -> bool {
             let start = file.doc.primary().range().start;
             file.doc.set_selections(vec![Selection::caret(start)]);
         }
-        step_find(file, forward);
+        file.step_find(forward);
     }
     if close {
         file.find = None;
@@ -200,9 +200,8 @@ fn problems_strip(ui: &mut egui::Ui, file: &mut OpenFile) -> bool {
                 if ui.button("Next").clicked()
                     && let Some(next) = diagnostics::next_after(all, Some(cursor_line))
                 {
-                    let line = next.line.min(rope.len_lines() - 1);
                     let column = next.columns.as_ref().map_or(0, |columns| columns.start);
-                    jump = Some(diagnostics::char_index(rope, line, column));
+                    jump = Some(char_index(rope, next.line, column));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     for (severity, color) in
@@ -255,7 +254,7 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
                 }
             });
         }
-        Notice::MergeFailed(reason) => {
+        Notice::Error(reason) => {
             ui.colored_label(ERROR, reason);
         }
         Notice::Merging => {

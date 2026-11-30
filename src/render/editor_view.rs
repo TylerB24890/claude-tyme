@@ -8,15 +8,17 @@ use eframe::egui::{
 };
 
 use crate::editor::assist::matching_bracket;
-use crate::editor::command::{Command, Motion, line_len, selected_text, word_at};
+use crate::editor::command::{
+    Command, Motion, at_column, line_column, line_len, selected_text, word_at,
+};
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::Selection;
-use crate::editor::find::Find;
 use crate::editor::folds::can_fold;
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
 use crate::editor::suggest::is_word;
 use crate::lsp::Ask;
+use crate::render::keymap;
 use crate::render::theme::{
     self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING,
 };
@@ -151,6 +153,9 @@ pub fn show(
             for (line, rows) in paint(ui, id, file, &layout, visible) {
                 file.wrap.measured(line, rows);
             }
+            if ui.memory(|memory| memory.has_focus(id)) {
+                place_ime(ui, file, &layout);
+            }
             measure_more(ui, file, &layout);
             if let Some(chosen) = suggestions(ui, id, file, &layout) {
                 file.accept_suggestion(chosen);
@@ -255,18 +260,18 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
                 } else if key == Key::F2 {
                     file.start_rename();
                 } else if modifiers.command && key == Key::Period {
-                    ask_for_actions(file);
+                    file.ask_for_actions();
                 } else if modifiers.command && key == Key::F {
-                    open_find(file);
+                    file.open_find();
                     ui.data_mut(|data| data.insert_temp(find_field_id(id), ()));
                 } else if modifiers.command && key == Key::G {
-                    step_find(file, !modifiers.shift);
+                    file.step_find(!modifiers.shift);
                 } else if key == Key::Escape
                     && file.find.is_some()
                     && file.doc.selections().len() == 1
                 {
                     file.find = None;
-                } else if let Some(command) = key_command(key, modifiers, page) {
+                } else if let Some(command) = keymap::command(key, modifiers, page) {
                     let rows = match command {
                         Command::Move(Motion::Up, _) => Some(-1),
                         Command::Move(Motion::Down, _) => Some(1),
@@ -334,16 +339,6 @@ fn action_key(file: &mut OpenFile, key: Key, modifiers: Modifiers) -> bool {
     true
 }
 
-/// Asks what the server can do about the selection, or about the cursor's line when nothing is selected, which is where a problem's fix is offered.
-fn ask_for_actions(file: &mut OpenFile) {
-    let rope = file.doc.rope();
-    let range = file.doc.primary().range();
-    let line = rope.char_to_line(range.start);
-    let whole_line = rope.line_to_char(line)..rope.line_to_char(line) + line_len(rope, line);
-    let range = if range.is_empty() { whole_line } else { range };
-    file.ask = Some(Ask::Actions(range.start, range.end));
-}
-
 /// Returns false when nothing is selected, in which case the clipboard is left alone.
 fn copy(ui: &egui::Ui, file: &OpenFile) -> bool {
     let text = selected_text(&file.doc);
@@ -354,107 +349,9 @@ fn copy(ui: &egui::Ui, file: &OpenFile) -> bool {
     any
 }
 
-/// The key bindings of a macOS text view, plus the usual code-editor ones.
-fn key_command(key: Key, modifiers: Modifiers, page: usize) -> Option<Command> {
-    let Modifiers {
-        alt,
-        ctrl,
-        shift,
-        command,
-        ..
-    } = modifiers;
-    let page = page as isize;
-    let motion = match key {
-        Key::ArrowLeft if command => Motion::LineStart,
-        Key::ArrowLeft if alt => Motion::WordLeft,
-        Key::ArrowLeft => Motion::Left,
-        Key::ArrowRight if command => Motion::LineEnd,
-        Key::ArrowRight if alt => Motion::WordRight,
-        Key::ArrowRight => Motion::Right,
-        Key::ArrowUp if command => Motion::DocumentStart,
-        Key::ArrowUp => Motion::Up,
-        Key::ArrowDown if command => Motion::DocumentEnd,
-        Key::ArrowDown => Motion::Down,
-        Key::Home if command => Motion::DocumentStart,
-        Key::Home => Motion::LineStart,
-        Key::End if command => Motion::DocumentEnd,
-        Key::End => Motion::LineEnd,
-        Key::PageUp => Motion::Lines(-page),
-        Key::PageDown => Motion::Lines(page),
-        Key::A if ctrl => Motion::LineStart,
-        Key::E if ctrl => Motion::LineEnd,
-        Key::F if ctrl => Motion::Right,
-        Key::B if ctrl => Motion::Left,
-        Key::N if ctrl => Motion::Down,
-        Key::P if ctrl => Motion::Up,
-        _ => return edit_command(key, modifiers),
-    };
-    Some(Command::Move(motion, shift))
-}
-
-fn edit_command(key: Key, modifiers: Modifiers) -> Option<Command> {
-    let Modifiers {
-        alt,
-        ctrl,
-        shift,
-        command,
-        ..
-    } = modifiers;
-    Some(match key {
-        Key::Backspace if command => Command::Delete(Motion::LineStart),
-        Key::Backspace if alt => Command::Delete(Motion::WordLeft),
-        Key::Backspace => Command::Delete(Motion::Left),
-        Key::Delete if command => Command::Delete(Motion::LineEnd),
-        Key::Delete if alt => Command::Delete(Motion::WordRight),
-        Key::Delete => Command::Delete(Motion::Right),
-        Key::K if ctrl => Command::Delete(Motion::LineEnd),
-        Key::D if ctrl => Command::Delete(Motion::Right),
-        Key::H if ctrl => Command::Delete(Motion::Left),
-        Key::Enter if !command => Command::Newline,
-        Key::Tab if shift => Command::Outdent,
-        Key::Tab => Command::Indent,
-        Key::CloseBracket if command => Command::Indent,
-        Key::OpenBracket if command => Command::Outdent,
-        Key::Slash if command => Command::ToggleComment,
-        Key::A if command => Command::SelectAll,
-        Key::D if command => Command::AddNextOccurrence,
-        Key::Z if command && shift => Command::Redo,
-        Key::Z if command => Command::Undo,
-        Key::Escape => Command::CollapseCursors,
-        _ => return None,
-    })
-}
-
 /// The id of the find field for an editor. A marker stored under it asks the field to take the keyboard when it next appears.
 pub fn find_field_id(id: egui::Id) -> egui::Id {
     id.with("find")
-}
-
-/// Opens find with the selected text as the query when it is on one line.
-fn open_find(file: &mut OpenFile) {
-    let selected = selected_text(&file.doc);
-    let find = file.find.get_or_insert_with(Find::default);
-    if !selected.is_empty() && !selected.contains('\n') {
-        find.query = selected;
-    }
-}
-
-pub fn step_find(file: &mut OpenFile, forward: bool) {
-    let Some(find) = &mut file.find else {
-        return;
-    };
-    find.refresh(&mut file.doc);
-    let range = file.doc.primary().range();
-    let found = if forward {
-        find.next(range.end)
-    } else {
-        find.previous(range.start)
-    };
-    if let Some(found) = found {
-        file.doc
-            .set_selections(vec![Selection::new(found.start, found.end)]);
-        file.reveal = true;
-    }
 }
 
 fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui::Response) {
@@ -515,7 +412,17 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
 
 /// The character nearest a point, as a click or a move up or down wants it.
 fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> usize {
-    let rope = file.doc.rope();
+    let (line, column, _) = nearest(ui, file, layout, position);
+    at_column(file.doc.rope(), line, column)
+}
+
+/// The line under a point, the column the point is nearest on it, and the line's layout.
+fn nearest(
+    ui: &egui::Ui,
+    file: &OpenFile,
+    layout: &Layout,
+    position: Pos2,
+) -> (usize, usize, Arc<Galley>) {
     let line = layout.line_at(position.y);
     let galley = line_galley(ui, file, layout, line);
     let within = egui::vec2(
@@ -523,7 +430,7 @@ fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -
         position.y - layout.line_top(line),
     );
     let column = galley.cursor_from_pos(within).index.0;
-    rope.line_to_char(line) + column.min(line_len(rope, line))
+    (line, column, galley)
 }
 
 /// The character a point is actually over, or None in the gutter, in the margin, or past the end of a line.
@@ -531,17 +438,14 @@ fn index_at(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> 
     if position.x < layout.gutter_right() {
         return None;
     }
-    let at = index_near(ui, file, layout, position);
-    let rope = file.doc.rope();
-    let line = rope.char_to_line(at);
-    let column = at - rope.line_to_char(line);
-    let galley = line_galley(ui, file, layout, line);
+    let (line, column, galley) = nearest(ui, file, layout, position);
+    let column = column.min(line_len(file.doc.rope(), line));
     let origin = egui::pos2(layout.text_left(), layout.line_top(line));
     let over = |rect: &Rect| rect.contains(position);
     column_rects(&galley, column..column + 1, origin, layout.row_height)
         .iter()
         .any(over)
-        .then_some(at)
+        .then(|| at_column(file.doc.rope(), line, column))
 }
 
 /// The rectangles covering a range of columns of a laid-out line, one for each wrapped row the range touches.
@@ -640,32 +544,37 @@ fn suggestions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout) ->
     let first = selected.saturating_sub(SUGGESTION_ROWS - 1);
     let caret = caret_rect(ui, file, layout, head);
     let mut clicked = None;
-    egui::Area::new(id.with("suggestions"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(caret.left_bottom())
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_width(SUGGESTION_WIDTH);
-                let shown = matching
-                    .iter()
-                    .enumerate()
-                    .skip(first)
-                    .take(SUGGESTION_ROWS);
-                for (index, item) in shown {
-                    let label = egui::RichText::new(&item.label).font(layout.font.clone());
-                    let row = ui.horizontal(|ui| {
-                        let row = ui.selectable_label(index == selected, label);
-                        let detail = egui::RichText::new(&item.detail).color(STATUS_COLOR);
-                        ui.add(egui::Label::new(detail).truncate());
-                        row
-                    });
-                    if row.inner.clicked() {
-                        clicked = Some(index);
-                    }
-                }
+    popup(ui, id.with("suggestions"), caret.left_bottom(), |ui| {
+        ui.set_width(SUGGESTION_WIDTH);
+        let shown = matching
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(SUGGESTION_ROWS);
+        for (index, item) in shown {
+            let label = egui::RichText::new(&item.label).font(layout.font.clone());
+            let row = ui.horizontal(|ui| {
+                let row = ui.selectable_label(index == selected, label);
+                let detail = egui::RichText::new(&item.detail).color(STATUS_COLOR);
+                ui.add(egui::Label::new(detail).truncate());
+                row
             });
-        });
+            if row.inner.clicked() {
+                clicked = Some(index);
+            }
+        }
+    });
     clicked
+}
+
+/// A popup below the cursor, above the text.
+fn popup(ui: &egui::Ui, id: egui::Id, at: Pos2, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, add_contents);
+        });
 }
 
 fn menu(ui: &mut egui::Ui, file: &mut OpenFile) {
@@ -695,7 +604,7 @@ fn menu(ui: &mut egui::Ui, file: &mut OpenFile) {
         file.start_rename();
     }
     if ui.button("Quick Fix…").clicked() {
-        ask_for_actions(file);
+        file.ask_for_actions();
     }
     if ui.button("Format Document").clicked() {
         file.ask = Some(Ask::Format);
@@ -707,21 +616,16 @@ fn offered_actions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout
     let (offered, selected) = file.actions.as_ref()?;
     let caret = caret_rect(ui, file, layout, file.doc.primary().head);
     let mut clicked = None;
-    egui::Area::new(id.with("actions"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(caret.left_bottom())
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                for (index, action) in offered.iter().enumerate() {
-                    if ui
-                        .selectable_label(index == *selected, &action.title)
-                        .clicked()
-                    {
-                        clicked = Some(index);
-                    }
-                }
-            });
-        });
+    popup(ui, id.with("actions"), caret.left_bottom(), |ui| {
+        for (index, action) in offered.iter().enumerate() {
+            if ui
+                .selectable_label(index == *selected, &action.title)
+                .clicked()
+            {
+                clicked = Some(index);
+            }
+        }
+    });
     clicked
 }
 
@@ -736,29 +640,24 @@ fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layou
     };
     let field_id = id.with("rename");
     let mut done = None;
-    egui::Area::new(field_id.with("area"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(caret.left_bottom())
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(name)
-                        .id(field_id)
-                        .font(layout.font.clone())
-                        .desired_width(240.0),
-                );
-                let opened = ui.data_mut(|data| {
-                    let seen = data.get_temp::<()>(field_id).is_some();
-                    data.insert_temp(field_id, ());
-                    !seen
-                });
-                if opened {
-                    field.request_focus();
-                } else if field.lost_focus() {
-                    done = Some(ui.input(|input| input.key_pressed(Key::Enter)));
-                }
-            });
+    popup(ui, field_id.with("area"), caret.left_bottom(), |ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(name)
+                .id(field_id)
+                .font(layout.font.clone())
+                .desired_width(240.0),
+        );
+        let opened = ui.data_mut(|data| {
+            let seen = data.get_temp::<()>(field_id).is_some();
+            data.insert_temp(field_id, ());
+            !seen
         });
+        if opened {
+            field.request_focus();
+        } else if field.lost_focus() {
+            done = Some(ui.input(|input| input.key_pressed(Key::Enter)));
+        }
+    });
     let Some(accepted) = done else {
         return;
     };
@@ -786,7 +685,6 @@ fn paint(
     let brackets = bracket_pair(ui, id, file);
     let caret_on = focused && caret_visible(ui, id, file);
     let selection_color = ui.visuals().selection.bg_fill;
-    let pointer = ui.input(|input| input.pointer.hover_pos());
     let mut measured = Vec::new();
 
     let mut line = layout.line_at(visible.start);
@@ -888,60 +786,82 @@ fn paint(
             }
         }
 
-        let cell = Rect::from_min_max(
-            egui::pos2(layout.origin.x, top),
-            egui::pos2(layout.gutter_right(), top + layout.row_height),
-        );
-        let color = match diagnostics::worst(found) {
-            Some(severity) => severity_color(severity),
-            None if current == Some(line) => TEXT,
-            None => STATUS_COLOR,
-        };
-        let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
-        painter.text(
-            number,
-            Align2::RIGHT_TOP,
-            line + 1,
-            layout.font.clone(),
-            color,
-        );
-        let hovered = pointer.is_some_and(|pointer| cell.contains(pointer));
-        let arrow = if file.folds.is_folded(line) {
-            Some("▸")
-        } else if hovered && can_fold(rope, line) {
-            Some("▾")
-        } else {
-            None
-        };
-        if let Some(arrow) = arrow {
-            let at = egui::pos2(layout.origin.x + FOLD_COLUMN / 2.0, top);
-            painter.text(
-                at,
-                Align2::CENTER_TOP,
-                arrow,
-                layout.font.clone(),
-                STATUS_COLOR,
-            );
-        }
-        if !found.is_empty() {
-            let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
-            ui.interact(cell, id.with(("problems", line)), Sense::hover())
-                .on_hover_text(messages.join("\n"));
-        }
+        paint_gutter(ui, id, file, layout, line, current == Some(line));
         line += 1;
     }
-    if focused {
-        let caret = caret_rect(ui, file, layout, primary.head);
-        ui.output_mut(|output| {
-            output.ime = Some(egui::output::IMEOutput {
-                purpose: egui::IMEPurpose::Normal,
-                rect: clip,
-                cursor_rect: caret,
-                should_interrupt_composition: false,
-            });
-        });
-    }
     measured
+}
+
+/// The line number, the fold arrow, and the problems on the line as a tooltip.
+fn paint_gutter(
+    ui: &egui::Ui,
+    id: egui::Id,
+    file: &OpenFile,
+    layout: &Layout,
+    line: usize,
+    current: bool,
+) {
+    let painter = ui.painter();
+    let top = layout.line_top(line);
+    let found = diagnostics::on_line(&file.diagnostics, line);
+    let pointer = ui.input(|input| input.pointer.hover_pos());
+    let cell = Rect::from_min_max(
+        egui::pos2(layout.origin.x, top),
+        egui::pos2(layout.gutter_right(), top + layout.row_height),
+    );
+    let color = match diagnostics::worst(found) {
+        Some(severity) => severity_color(severity),
+        None if current => TEXT,
+        None => STATUS_COLOR,
+    };
+    let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
+    painter.text(
+        number,
+        Align2::RIGHT_TOP,
+        line + 1,
+        layout.font.clone(),
+        color,
+    );
+    let hovered = pointer.is_some_and(|pointer| cell.contains(pointer));
+    let arrow = if file.folds.is_folded(line) {
+        Some("▸")
+    } else if hovered && can_fold(file.doc.rope(), line) {
+        Some("▾")
+    } else {
+        None
+    };
+    if let Some(arrow) = arrow {
+        let at = egui::pos2(layout.origin.x + FOLD_COLUMN / 2.0, top);
+        painter.text(
+            at,
+            Align2::CENTER_TOP,
+            arrow,
+            layout.font.clone(),
+            STATUS_COLOR,
+        );
+    }
+    if !found.is_empty() {
+        ui.interact(cell, id.with(("problems", line)), Sense::hover())
+            .on_hover_ui(|ui| {
+                for diagnostic in found {
+                    ui.label(&diagnostic.message);
+                }
+            });
+    }
+}
+
+/// Tells the input method where the cursor is, so its candidate window opens beside it.
+fn place_ime(ui: &egui::Ui, file: &OpenFile, layout: &Layout) {
+    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let rect = ui.clip_rect();
+    ui.output_mut(|output| {
+        output.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Normal,
+            rect,
+            cursor_rect: caret,
+            should_interrupt_composition: false,
+        });
+    });
 }
 
 /// Draws the text an input method is composing over the line, underlined, and returns where it ends.
@@ -997,10 +917,8 @@ fn bracket_pair(ui: &egui::Ui, id: egui::Id, file: &OpenFile) -> Option<(usize, 
 }
 
 fn caret_rect(ui: &egui::Ui, file: &OpenFile, layout: &Layout, at: usize) -> Rect {
-    let rope = file.doc.rope();
-    let line = rope.char_to_line(at);
+    let (line, column) = line_column(file.doc.rope(), at);
     let galley = line_galley(ui, file, layout, line);
-    let column = at - rope.line_to_char(line);
     let within = galley.pos_from_cursor(CCursor::new(column)).min;
     let origin = egui::pos2(layout.text_left(), layout.line_top(line));
     Rect::from_min_size(
@@ -1063,85 +981,6 @@ fn severity_color(severity: Severity) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn key(key: Key, modifiers: Modifiers) -> Option<Command> {
-        key_command(key, modifiers, 20)
-    }
-
-    #[test]
-    fn arrows_follow_the_macos_modifiers() {
-        let moved = |motion, extend| Some(Command::Move(motion, extend));
-        assert_eq!(
-            key(Key::ArrowLeft, Modifiers::NONE),
-            moved(Motion::Left, false)
-        );
-        assert_eq!(
-            key(Key::ArrowLeft, Modifiers::ALT),
-            moved(Motion::WordLeft, false)
-        );
-        assert_eq!(
-            key(Key::ArrowRight, Modifiers::COMMAND),
-            moved(Motion::LineEnd, false)
-        );
-        assert_eq!(
-            key(Key::ArrowUp, Modifiers::COMMAND),
-            moved(Motion::DocumentStart, false)
-        );
-        let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
-        assert_eq!(
-            key(Key::ArrowRight, shift_alt),
-            moved(Motion::WordRight, true)
-        );
-        assert_eq!(
-            key(Key::PageDown, Modifiers::SHIFT),
-            moved(Motion::Lines(20), true)
-        );
-        assert_eq!(key(Key::E, Modifiers::CTRL), moved(Motion::LineEnd, false));
-    }
-
-    #[test]
-    fn plain_letters_are_left_to_text_input() {
-        for letter in [Key::A, Key::D, Key::E, Key::K, Key::Z, Key::F, Key::Slash] {
-            assert_eq!(key(letter, Modifiers::NONE), None);
-            assert_eq!(key(letter, Modifiers::SHIFT), None);
-        }
-    }
-
-    #[test]
-    fn editing_keys_map_to_commands() {
-        assert_eq!(
-            key(Key::Backspace, Modifiers::NONE),
-            Some(Command::Delete(Motion::Left))
-        );
-        assert_eq!(
-            key(Key::Backspace, Modifiers::ALT),
-            Some(Command::Delete(Motion::WordLeft))
-        );
-        let line_start = Some(Command::Delete(Motion::LineStart));
-        assert_eq!(key(Key::Backspace, Modifiers::COMMAND), line_start);
-        assert_eq!(
-            key(Key::K, Modifiers::CTRL),
-            Some(Command::Delete(Motion::LineEnd))
-        );
-        assert_eq!(key(Key::Enter, Modifiers::NONE), Some(Command::Newline));
-        assert_eq!(key(Key::Enter, Modifiers::COMMAND), None);
-        assert_eq!(key(Key::Tab, Modifiers::SHIFT), Some(Command::Outdent));
-        assert_eq!(key(Key::Z, Modifiers::COMMAND), Some(Command::Undo));
-        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
-        assert_eq!(key(Key::Z, redo), Some(Command::Redo));
-        assert_eq!(
-            key(Key::D, Modifiers::COMMAND),
-            Some(Command::AddNextOccurrence)
-        );
-        assert_eq!(
-            key(Key::Slash, Modifiers::COMMAND),
-            Some(Command::ToggleComment)
-        );
-        assert_eq!(
-            key(Key::Escape, Modifiers::NONE),
-            Some(Command::CollapseCursors)
-        );
-    }
 
     #[test]
     fn problem_columns_are_converted_from_utf16_units() {

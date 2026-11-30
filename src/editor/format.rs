@@ -1,8 +1,8 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
-use super::project_tool::{self, PHPCS_CONFIGS, has_any, package_has};
+use super::project_tool::{self, has_any, package_has};
 
 const PRETTIER_EXTENSIONS: [&str; 15] = [
     "js", "jsx", "mjs", "cjs", "ts", "tsx", "css", "scss", "less", "json", "html", "vue", "yaml",
@@ -38,11 +38,7 @@ impl Formatter {
     pub fn find(file: &Path, path: Option<&OsStr>) -> Option<Formatter> {
         let extension = project_tool::extension(file)?;
         if extension == "php" {
-            let configured = |dir: &Path| has_any(dir, &PHPCS_CONFIGS);
-            let mut command = project_tool::command(file, "vendor/bin/phpcbf", configured, path)?;
-            let mut stdin_path = OsString::from("--stdin-path=");
-            stdin_path.push(file);
-            command.arg("-q").arg(stdin_path).arg("-");
+            let command = project_tool::phpcs(file, "vendor/bin/phpcbf", &["-q"], path)?;
             return Some(Formatter {
                 tool: Tool::Phpcbf,
                 command,
@@ -68,9 +64,7 @@ impl Formatter {
         if accepts(self.tool, output.status.code(), text, &formatted) {
             return Ok(formatted.into_owned());
         }
-        let errors = String::from_utf8_lossy(&output.stderr);
-        let reason = errors.lines().chain(formatted.lines()).next();
-        Err(reason.unwrap_or("the formatter failed").to_owned())
+        Err(project_tool::first_line(&output).unwrap_or_else(|| "the formatter failed".to_owned()))
     }
 }
 

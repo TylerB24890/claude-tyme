@@ -1,11 +1,13 @@
 pub mod activity;
 pub mod app;
+pub mod background;
 pub mod editor;
 pub mod git;
 pub mod input;
 pub mod layout;
 pub mod lsp;
 pub mod menu;
+pub mod pane;
 pub mod project_files;
 pub mod render;
 pub mod selection;

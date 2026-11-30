@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::Kind;
 
@@ -26,11 +27,14 @@ pub fn install(kind: Kind, servers: &Path) -> Result<PathBuf, String> {
         return Ok(program);
     }
     fs::create_dir_all(servers).map_err(|err| err.to_string())?;
-    let archive = servers.join(format!("{name}.tgz"));
+    let archive = part(&servers.join(format!("{name}.tgz")));
     fetch(&url, &archive, checksum)?;
-    unpack(&archive, &home)?;
+    let unpacked = unpack(&archive, &home);
     let _ = fs::remove_file(&archive);
-    Ok(program)
+    match unpacked {
+        Err(_) if program.is_file() => Ok(program),
+        unpacked => unpacked.map(|()| program),
+    }
 }
 
 /// The folder name, the program inside the archive, the download address and its checksum.
@@ -77,19 +81,25 @@ fn fetch(url: &str, file: &Path, checksum: &str) -> Result<(), String> {
 /// Unpacked beside the target and renamed into place, so a half-unpacked folder is never mistaken for an install.
 fn unpack(archive: &Path, home: &Path) -> Result<(), String> {
     let part = part(home);
-    let _ = fs::remove_dir_all(&part);
     fs::create_dir_all(&part).map_err(|err| err.to_string())?;
-    run(Command::new("/usr/bin/tar")
+    let unpacked = run(Command::new("/usr/bin/tar")
         .arg("-xzf")
         .arg(archive)
         .arg("-C")
-        .arg(&part))?;
-    fs::rename(&part, home).map_err(|err| err.to_string())
+        .arg(&part))
+    .and_then(|_| fs::rename(&part, home).map_err(|err| err.to_string()));
+    if unpacked.is_err() {
+        let _ = fs::remove_dir_all(&part);
+    }
+    unpacked
 }
 
+/// Unique to each call, so two installs of one server at once never share a temporary file. The loser of the final rename finds the winner's install in place.
 fn part(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name = path.as_os_str().to_owned();
-    name.push(".part");
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}-{next}.part", std::process::id()));
     name.into()
 }
 
@@ -129,7 +139,12 @@ mod tests {
         let err = fetch(&url, &file, HELLO_SHA512).unwrap_err();
         assert!(err.contains("checksum"));
         assert!(!file.exists());
-        assert!(!part(&file).exists());
+        let leftovers = fs::read_dir(&dir).unwrap().flatten();
+        assert!(
+            leftovers
+                .into_iter()
+                .all(|entry| !entry.file_name().to_string_lossy().ends_with(".part"))
+        );
     }
 
     #[test]

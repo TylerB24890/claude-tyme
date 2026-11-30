@@ -159,6 +159,17 @@ pub fn run(document: &mut Document, command: Command, file: &Path) -> Vec<Applie
     }
 }
 
+/// The line of a character offset and its column in characters.
+pub fn line_column(rope: &Rope, at: usize) -> (usize, usize) {
+    let line = rope.char_to_line(at);
+    (line, at - rope.line_to_char(line))
+}
+
+/// The character offset of a column on a line, stopping at the line's end.
+pub fn at_column(rope: &Rope, line: usize, column: usize) -> usize {
+    rope.line_to_char(line) + column.min(line_len(rope, line))
+}
+
 pub fn line_len(rope: &Rope, line: usize) -> usize {
     let text = rope.line(line);
     let mut len = text.len_chars();
@@ -212,8 +223,7 @@ fn replace_selections(
 
 fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Selection {
     let head = selection.head;
-    let line = rope.char_to_line(head);
-    let column = head - rope.line_to_char(line);
+    let (line, column) = line_column(rope, head);
     let collapse = !extend && !selection.is_empty();
     let mut goal = None;
     let to = match motion {
@@ -262,10 +272,8 @@ fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Se
 }
 
 fn vertical(rope: &Rope, selection: &Selection, lines: isize, goal: &mut Option<usize>) -> usize {
-    let line = rope.char_to_line(selection.head);
-    let column = selection
-        .goal
-        .unwrap_or(selection.head - rope.line_to_char(line));
+    let (line, column) = line_column(rope, selection.head);
+    let column = selection.goal.unwrap_or(column);
     let last = rope.len_lines() - 1;
     let Some(target) = line
         .checked_add_signed(lines)
@@ -274,7 +282,7 @@ fn vertical(rope: &Rope, selection: &Selection, lines: isize, goal: &mut Option<
         return if lines < 0 { 0 } else { rope.len_chars() };
     };
     *goal = Some(column);
-    rope.line_to_char(target) + column.min(line_len(rope, target))
+    at_column(rope, target, column)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

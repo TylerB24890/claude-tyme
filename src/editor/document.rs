@@ -173,8 +173,8 @@ impl Document {
     }
 
     pub fn edit(&mut self, kind: Kind, mut edits: Vec<Edit>, after: After) -> Vec<Applied> {
-        edits.retain(|edit| !edit.range.is_empty() || !edit.text.is_empty());
-        if edits.is_empty() {
+        let no_op = |edit: &Edit| edit.range.is_empty() && edit.text.is_empty();
+        if edits.iter().all(no_op) {
             return Vec::new();
         }
         edits.sort_by_key(|edit| edit.range.start);
@@ -192,6 +192,10 @@ impl Document {
         let mut shift = 0isize;
         for edit in edits {
             let start = edit.range.start.wrapping_add_signed(shift);
+            if no_op(&edit) {
+                carets.push(Selection::caret(start));
+                continue;
+            }
             let end = edit.range.end.wrapping_add_signed(shift);
             let inserted = edit.text.chars().count();
             let removed = self.rope.slice(start..end).to_string();
@@ -306,15 +310,10 @@ impl Document {
             && (range.is_empty() || range.end == rope.line_to_char(last))
             && (text.is_empty() || text.ends_with('\n'));
         let appended = range.is_empty() && text.starts_with('\n') && at_line_end(rope, range.start);
-        let place = |at: usize| {
-            let line = rope.char_to_line(at);
-            let before = rope.slice(rope.line_to_char(line)..at);
-            (line, before.chars().map(char::len_utf16).sum())
-        };
         match &mut self.changes {
             Some(log) if log.len() < CHANGE_LOG_LIMIT => log.push(TextChange {
-                start: place(range.start),
-                end: place(range.end),
+                start: position(rope, range.start),
+                end: position(rope, range.end),
                 text: text.to_owned(),
             }),
             _ => self.changes = None,
@@ -347,6 +346,35 @@ fn at_line_end(rope: &Rope, at: usize) -> bool {
 }
 
 /// Where a position in the text before the edits ends up after them.
+/// Where a line moves when `removed` lines at `at` are replaced by `added`, or None when the line itself was replaced.
+pub fn shifted_line(line: usize, at: usize, removed: usize, added: usize) -> Option<usize> {
+    if line < at {
+        Some(line)
+    } else if line < at + removed {
+        None
+    } else {
+        Some(line - removed + added)
+    }
+}
+
+/// The character offset of a line and UTF-16 column, which is how the editor addresses its cursor. A line past the end means the last one.
+pub fn char_index(rope: &Rope, line: usize, column: usize) -> usize {
+    let line = line.min(rope.len_lines() - 1);
+    let mut units = 0;
+    let before = rope.line(line).chars().take_while(|c| {
+        units += c.len_utf16();
+        units <= column && !matches!(c, '\n' | '\r')
+    });
+    rope.line_to_char(line) + before.count()
+}
+
+/// The line and UTF-16 column of a character offset, which is how language servers address text.
+pub fn position(rope: &Rope, at: usize) -> (usize, usize) {
+    let line = rope.char_to_line(at);
+    let before = rope.slice(rope.line_to_char(line)..at);
+    (line, before.chars().map(char::len_utf16).sum())
+}
+
 fn map(edits: &[Edit], position: usize) -> usize {
     let mut shift = 0isize;
     for edit in edits {
@@ -396,6 +424,19 @@ fn normalized(mut selections: Vec<Selection>, len: usize) -> Vec<Selection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn char_index_counts_characters_not_bytes_or_utf16_units() {
+        let rope = Rope::from_str("é🚀x\nab\n");
+        assert_eq!(char_index(&rope, 0, 0), 0);
+        assert_eq!(char_index(&rope, 0, 1), 1);
+        assert_eq!(char_index(&rope, 0, 3), 2);
+        assert_eq!(char_index(&rope, 0, 99), 3);
+        assert_eq!(char_index(&rope, 1, 1), 5);
+        assert_eq!(position(&rope, 2), (0, 3));
+        assert_eq!(position(&rope, 5), (1, 1));
+        assert_eq!(position(&rope, 7), (2, 0));
+    }
 
     fn insert(document: &mut Document, kind: Kind, text: &str) -> Vec<Applied> {
         let edits = document

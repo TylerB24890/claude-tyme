@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use ropey::Rope;
 
+use super::document::shifted_line;
+
 /// Folding by indentation: a line can fold away the more-indented lines below it. This needs no knowledge of the language, so it works in every file.
 #[derive(Default)]
 pub struct Folds {
@@ -33,14 +35,9 @@ impl Folds {
     /// Keeps folds on their lines after an edit, and drops a fold whose header was edited.
     pub fn shift(&mut self, at: usize, removed: usize, added: usize) {
         self.folded.retain_mut(|line| {
-            if *line < at {
-                return true;
-            }
-            if *line < at + removed {
-                return false;
-            }
-            *line = *line - removed + added;
-            true
+            shifted_line(*line, at, removed, added)
+                .map(|moved| *line = moved)
+                .is_some()
         });
     }
 

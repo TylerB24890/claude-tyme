@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
-pub const PHPCS_CONFIGS: [&str; 4] = [
+const PHPCS_CONFIGS: [&str; 4] = [
     ".phpcs.xml",
     "phpcs.xml",
     ".phpcs.xml.dist",
@@ -28,6 +28,15 @@ pub fn command(
     Some(command)
 }
 
+/// phpcs and phpcbf read the file from stdin and are told its path, so the project's rules for that path apply.
+pub fn phpcs(file: &Path, program: &str, args: &[&str], path: Option<&OsStr>) -> Option<Command> {
+    let mut command = command(file, program, |dir| has_any(dir, &PHPCS_CONFIGS), path)?;
+    let mut stdin_path = OsString::from("--stdin-path=");
+    stdin_path.push(file);
+    command.args(args).arg(stdin_path).arg("-");
+    Some(command)
+}
+
 pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
     command
         .stdin(Stdio::piped())
@@ -42,6 +51,17 @@ pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
         }
     });
     child.wait_with_output()
+}
+
+/// A failed tool's reason: its first line of errors, or else of output.
+pub fn first_line(output: &Output) -> Option<String> {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let report = String::from_utf8_lossy(&output.stdout);
+    errors
+        .lines()
+        .chain(report.lines())
+        .next()
+        .map(str::to_owned)
 }
 
 pub fn has_any(dir: &Path, names: &[&str]) -> bool {

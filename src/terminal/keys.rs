@@ -1,8 +1,8 @@
 use alacritty_terminal::term::TermMode;
 use eframe::egui::{Key, Modifiers};
 
-const PASTE_START: &[u8] = b"\x1b[200~";
-const PASTE_END: &[u8] = b"\x1b[201~";
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
 
 pub fn encode_key(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
     if mods.mac_cmd {
@@ -51,7 +51,7 @@ pub fn encode_text(text: &str) -> Vec<u8> {
 
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     let cleaned: String = text
-        .replace("\x1b[201~", "")
+        .replace(PASTE_END, "")
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
@@ -62,7 +62,7 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if !mode.contains(TermMode::BRACKETED_PASTE) {
         return cleaned.into_bytes();
     }
-    [PASTE_START, cleaned.as_bytes(), PASTE_END].concat()
+    [PASTE_START, &cleaned, PASTE_END].concat().into_bytes()
 }
 
 pub fn claude_submit(text: &str) -> Vec<u8> {

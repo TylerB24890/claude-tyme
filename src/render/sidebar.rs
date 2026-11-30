@@ -9,7 +9,9 @@ use crate::activity::Activity;
 use crate::input::routing::Shortcut;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
 use crate::render::file_tree::{ICON, paint_folder, paint_page};
-use crate::render::theme::{ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT};
+use crate::render::theme::{
+    ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT, row as list_row,
+};
 use crate::selection::Selection;
 
 const TITLEBAR_HEIGHT: f32 = 28.0;
@@ -240,36 +242,29 @@ fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, 
     } else {
         egui::Color32::TRANSPARENT
     };
-    let response = egui::Frame::NONE
-        .fill(fill)
-        .corner_radius(6)
-        .inner_margin(Margin {
-            left: 10 + GROUP_INDENT as i8,
-            right: 10,
-            top: 4,
-            bottom: 4,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (icon, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), Sense::hover());
-                paint_page(ui.painter(), icon.center(), STATUS_COLOR);
-                ui.scope(|ui| {
-                    ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
-                    let dot = if file.dirty { " ●" } else { "" };
-                    let mut label = RichText::new(format!("{}{dot}", file.label))
-                        .size(13.0)
-                        .color(TEXT);
-                    if file.preview {
-                        label = label.italics();
-                    }
-                    ui.add(egui::Label::new(label).truncate());
-                });
+    let margin = Margin {
+        left: 10 + GROUP_INDENT as i8,
+        right: 10,
+        top: 4,
+        bottom: 4,
+    };
+    let response = list_row(ui, fill, 6, margin, Sense::click(), |ui| {
+        ui.horizontal(|ui| {
+            let (icon, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), Sense::hover());
+            paint_page(ui.painter(), icon.center(), STATUS_COLOR);
+            ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
+                let dot = if file.dirty { " ●" } else { "" };
+                let mut label = RichText::new(format!("{}{dot}", file.label))
+                    .size(13.0)
+                    .color(TEXT);
+                if file.preview {
+                    label = label.italics();
+                }
+                ui.add(egui::Label::new(label).truncate());
             });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        });
+    });
     let close = (shown || response.contains_pointer())
         && close_button(ui, response.rect, response.id.with("close"));
     (response, close)
@@ -551,42 +546,34 @@ pub fn tab_row(
     } else {
         egui::Color32::TRANSPARENT
     };
-    let response = egui::Frame::NONE
-        .fill(fill)
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let marked = row.status != Activity::Idle;
-                let icon_color = if marked {
-                    egui::Color32::TRANSPARENT
-                } else {
-                    color
-                };
-                let icon = ui.label(RichText::new(icon).monospace().color(icon_color));
-                if marked {
-                    status_marker(ui, icon.rect.center(), row.status);
-                }
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
-                    ui.spacing_mut().item_spacing.y = 1.0;
+    let margin = Margin::symmetric(10, 6);
+    let response = list_row(ui, fill, 6, margin, Sense::click_and_drag(), |ui| {
+        ui.horizontal(|ui| {
+            let marked = row.status != Activity::Idle;
+            let icon_color = if marked {
+                egui::Color32::TRANSPARENT
+            } else {
+                color
+            };
+            let icon = ui.label(RichText::new(icon).monospace().color(icon_color));
+            if marked {
+                status_marker(ui, icon.rect.center(), row.status);
+            }
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(
+                    egui::Label::new(RichText::new(&row.label).size(14.0).color(TEXT)).truncate(),
+                );
+                if let Some(branch) = &row.branch {
                     ui.add(
-                        egui::Label::new(RichText::new(&row.label).size(14.0).color(TEXT))
+                        egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
                             .truncate(),
                     );
-                    if let Some(branch) = &row.branch {
-                        ui.add(
-                            egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
-                                .truncate(),
-                        );
-                    }
-                });
+                }
             });
-        })
-        .response
-        .interact(Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        });
+    });
     let show_close = active || response.contains_pointer();
     let close = show_close && close_button(ui, response.rect, response.id.with("close"));
     (response, close)

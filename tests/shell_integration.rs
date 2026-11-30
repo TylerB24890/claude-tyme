@@ -1,14 +1,16 @@
+mod common;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
 use tyme_term::input::highlight::load_names;
 use tyme_term::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
 use tyme_term::terminal::session::{GridSize, Session};
 use tyme_term::terminal::signals::Signal;
+
+use common::{screen_text, wait_until};
 
 struct TestShell {
     session: Session,
@@ -75,28 +77,11 @@ impl TestShell {
     }
 
     fn screen(&self) -> String {
-        let emulator = self.session.emulator();
-        let grid = emulator.term.grid();
-        let mut text = String::new();
-        for row in 0..grid.screen_lines() {
-            for col in 0..grid.columns() {
-                text.push(grid[Line(row as i32)][Column(col)].c);
-            }
-            text.push('\n');
-        }
-        text
+        screen_text(&self.session)
     }
 
     fn prompts(&self) -> usize {
         self.seen.iter().filter(|s| **s == Signal::Prompt).count()
-    }
-}
-
-fn wait_until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out");
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -1,7 +1,9 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use super::project_tool;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Backups {
@@ -82,18 +84,8 @@ pub fn claude_command(shell: &Path, prompt_dirs: &[&Path]) -> Command {
     command
 }
 
-pub fn run(mut command: Command, prompt: &str) -> bool {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(prompt.as_bytes());
-    }
-    child.wait().is_ok_and(|status| status.success())
+pub fn run(command: Command, prompt: &str) -> bool {
+    project_tool::run(command, prompt).is_ok_and(|output| output.status.success())
 }
 
 pub fn merge_succeeded(exited_ok: bool, before: &str, after: Option<&str>) -> bool {

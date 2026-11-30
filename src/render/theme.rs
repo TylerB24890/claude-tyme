@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, Frame, Stroke};
+use eframe::egui::{Color32, CursorIcon, Frame, Margin, Response, Sense, Stroke, Ui};
 
 pub const WINDOW: Color32 = Color32::from_rgb(0x1f, 0x21, 0x23);
 pub const BACKGROUND: Color32 = Color32::from_rgb(0x17, 0x1b, 0x1a);
@@ -13,11 +13,36 @@ pub const CLAUDE: Color32 = Color32::from_rgb(0xe8, 0x87, 0x5b);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x5b, 0x5b);
 pub const WARNING: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b);
 
+/// The vertical margin of a row in a scrolling list.
+pub const ROW_MARGIN: i8 = 2;
+
 pub fn card_frame() -> Frame {
     Frame::NONE
         .fill(CARD)
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(8)
+}
+
+/// A clickable row as wide as its list.
+pub fn row(
+    ui: &mut Ui,
+    fill: Color32,
+    radius: u8,
+    margin: Margin,
+    sense: Sense,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    Frame::NONE
+        .fill(fill)
+        .corner_radius(radius)
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui);
+        })
+        .response
+        .interact(sense)
+        .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// The color for a syntax style named in `editor::grammar::STYLES`.

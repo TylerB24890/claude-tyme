@@ -1,11 +1,11 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 use super::diagnostics::{Diagnostic, Severity};
-use super::project_tool::{self, PHPCS_CONFIGS, has_any, package_has};
+use super::project_tool::{self, has_any, package_has};
 
 const ESLINT_EXTENSIONS: [&str; 9] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
 const ESLINT_CONFIGS: [&str; 12] = [
@@ -33,14 +33,8 @@ impl Linter {
     pub fn find(file: &Path, path: Option<&OsStr>) -> Option<Linter> {
         let extension = project_tool::extension(file)?;
         if extension == "php" {
-            let configured = |dir: &Path| has_any(dir, &PHPCS_CONFIGS);
-            let mut command = project_tool::command(file, "vendor/bin/phpcs", configured, path)?;
-            let mut stdin_path = OsString::from("--stdin-path=");
-            stdin_path.push(file);
-            command
-                .args(["-q", "--report=json"])
-                .arg(stdin_path)
-                .arg("-");
+            let command =
+                project_tool::phpcs(file, "vendor/bin/phpcs", &["-q", "--report=json"], path)?;
             return Some(Linter {
                 source: "phpcs",
                 parse: phpcs_diagnostics,
@@ -71,11 +65,10 @@ impl Linter {
         };
         let report = String::from_utf8_lossy(&output.stdout);
         (self.parse)(&report).unwrap_or_else(|| {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            let reason = errors.lines().chain(report.lines()).next();
+            let reason = project_tool::first_line(&output);
             vec![Diagnostic::failure(
                 self.source,
-                reason.unwrap_or("no report"),
+                reason.as_deref().unwrap_or("no report"),
             )]
         })
     }

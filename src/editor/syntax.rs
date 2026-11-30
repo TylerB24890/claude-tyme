@@ -7,7 +7,7 @@ use tree_sitter_highlight::{HighlightEvent, Highlighter};
 
 use super::document::Applied;
 use super::grammar::{Grammar, STYLES};
-use crate::tab::in_background;
+use crate::background::in_background;
 
 /// A run of bytes drawn in one style, where the style is an index into `grammar::STYLES`.
 #[derive(Clone, PartialEq, Debug)]

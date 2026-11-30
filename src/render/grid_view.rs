@@ -54,7 +54,7 @@ struct TextRun {
     end_col: usize,
     text: String,
     color: Color32,
-    font: FontId,
+    style: Flags,
     decoration: Flags,
     mergeable: bool,
 }
@@ -284,13 +284,10 @@ impl GridView {
                 }
             }
 
-            let mut text = indexed.c.to_string();
-            if let Some(zerowidth) = indexed.zerowidth() {
-                text.extend(zerowidth);
-            }
-            let font = font_for(fonts, indexed.flags);
+            let style = indexed.flags & (Flags::BOLD | Flags::ITALIC);
             let decoration = indexed.flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-            let mergeable = text.len() == 1 && text.is_ascii();
+            let zerowidth = indexed.zerowidth();
+            let mergeable = indexed.c.is_ascii() && zerowidth.is_none();
 
             if let Some(last) = runs.last_mut()
                 && mergeable
@@ -298,23 +295,25 @@ impl GridView {
                 && last.line == line
                 && last.end_col == col
                 && last.color == fg
-                && last.font == font
+                && last.style == style
                 && last.decoration == decoration
             {
-                last.text.push_str(&text);
+                last.text.push(indexed.c);
                 last.end_col += width;
                 continue;
             }
-            if text == " " && decoration.is_empty() {
+            if indexed.c == ' ' && zerowidth.is_none() && decoration.is_empty() {
                 continue;
             }
+            let mut text = indexed.c.to_string();
+            text.extend(zerowidth.into_iter().flatten());
             runs.push(TextRun {
                 line,
                 col,
                 end_col: col + width,
                 text,
                 color: fg,
-                font,
+                style,
                 decoration,
                 mergeable,
             });
@@ -334,7 +333,7 @@ impl GridView {
                 area.min,
                 Align2::LEFT_TOP,
                 &run.text,
-                run.font.clone(),
+                font_for(fonts, run.style),
                 run.color,
             );
             let stroke = Stroke::new(1.0, run.color);

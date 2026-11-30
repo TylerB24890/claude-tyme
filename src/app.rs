@@ -59,8 +59,8 @@ pub struct App {
     trees: HashMap<PathBuf, FileTree>,
     languages: LanguageServers,
     server_panel: ServerPanel,
-    open_error: Option<String>,
-    open_error_at: Instant,
+    /// The message and when it appeared.
+    open_error: Option<(String, Instant)>,
     menu: AppMenu,
     reveal: Option<PathBuf>,
 }
@@ -69,7 +69,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<App> {
         fonts::install(&cc.egui_ctx);
 
-        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let home = std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?;
         let size = GridSize {
             cols: 80,
             rows: 24,
@@ -104,7 +104,6 @@ impl App {
             languages,
             server_panel: ServerPanel::default(),
             open_error: None,
-            open_error_at: Instant::now(),
             menu: AppMenu::install(&cc.egui_ctx).map_err(std::io::Error::other)?,
             reveal: None,
         };
@@ -296,8 +295,12 @@ impl App {
     }
 
     fn active_dir(&self) -> PathBuf {
+        self.tab_dir(self.active)
+    }
+
+    fn tab_dir(&self, id: TabId) -> PathBuf {
         self.tabs
-            .get(&self.active)
+            .get(&id)
             .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
     }
 
@@ -322,8 +325,7 @@ impl App {
                 Some(full)
             }
             Err(text) => {
-                self.open_error = Some(text);
-                self.open_error_at = Instant::now();
+                self.open_error = Some((text, Instant::now()));
                 None
             }
         }
@@ -438,15 +440,73 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+
+    /// Draws the project's file tree beside the terminal. Returns a file to open and whether as a preview.
+    fn show_tree(&mut self, ui: &mut egui::Ui, font: egui::FontId) -> Option<(PathBuf, bool)> {
+        let tab = self.tabs.get(&self.active)?;
+        let root = tab.project_root();
+        let in_repo = tab.in_repo();
+        let files = tab.files();
+        let shown = files.files.get(files.shown).map(|file| file.path.as_path());
+        let unsaved: Vec<&Path> = files
+            .files
+            .iter()
+            .filter(|file| file.dirty())
+            .map(|file| file.path.as_path())
+            .collect();
+        if self
+            .trees
+            .get(&root)
+            .is_some_and(|tree| tree.in_repo != in_repo)
+        {
+            self.trees.remove(&root);
+        }
+        let tree = self.trees.entry(root.clone()).or_insert_with(|| {
+            let mut tree = FileTree::new(root, in_repo);
+            tree.reload();
+            tree
+        });
+        if let Some(file) = self.reveal.take()
+            && let Ok(relative) = file.strip_prefix(&tree.root)
+        {
+            tree.reveal(relative);
+        }
+        if tree.receive() {
+            ui.ctx().request_repaint_after(TREE_POLL);
+        }
+        let scroll_to = tree.take_reveal_row();
+        let panel = egui::Panel::left("file-tree")
+            .resizable(true)
+            .default_size(SIDEBAR_WIDTH)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
+            .show(ui, |ui| {
+                file_tree::show(ui, tree, shown, &unsaved, scroll_to, font)
+            });
+        ui.painter().vline(
+            panel.response.rect.left(),
+            panel.response.rect.y_range(),
+            egui::Stroke::new(1.0, BORDER),
+        );
+        match panel.inner {
+            TreeAction::Toggle(dir) => {
+                if tree.toggle(&dir) {
+                    tree.load_dir(dir);
+                }
+                None
+            }
+            TreeAction::Open(path, preview) => {
+                self.picker.close();
+                Some((tree.root.join(path), preview))
+            }
+            TreeAction::None => None,
+        }
+    }
 }
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
-        let session = Session::capture(&self.layout, self.active, |id| {
-            self.tabs
-                .get(&id)
-                .map_or_else(|| self.home.clone(), |tab| tab.cwd().to_path_buf())
-        });
+        let session = Session::capture(&self.layout, self.active, |id| self.tab_dir(id));
         let _ = session.save(&self.home);
         let closing: Vec<_> = self.tabs.drain().map(|(_, tab)| tab.close()).collect();
         for handle in closing {
@@ -523,74 +583,17 @@ impl eframe::App for App {
             self.apply_sidebar(&ctx, action);
         }
 
-        let mut tree_open = None;
-        if self.show_tree
-            && let Some(tab) = self.tabs.get(&self.active)
-        {
-            let root = tab.project_root();
-            let in_repo = tab.in_repo();
-            let files = tab.files();
-            let shown = files.files.get(files.shown).map(|file| file.path.as_path());
-            let unsaved: Vec<&Path> = files
-                .files
-                .iter()
-                .filter(|file| file.dirty())
-                .map(|file| file.path.as_path())
-                .collect();
-            if self
-                .trees
-                .get(&root)
-                .is_some_and(|tree| tree.in_repo != in_repo)
-            {
-                self.trees.remove(&root);
-            }
-            let tree = self.trees.entry(root.clone()).or_insert_with(|| {
-                let mut tree = FileTree::new(root, in_repo);
-                tree.reload();
-                tree
-            });
-            if let Some(file) = self.reveal.take()
-                && let Ok(relative) = file.strip_prefix(&tree.root)
-            {
-                tree.reveal(relative);
-            }
-            if tree.receive() {
-                ctx.request_repaint_after(TREE_POLL);
-            }
-            let scroll_to = tree.take_reveal_row();
-            let panel = egui::Panel::left("file-tree")
-                .resizable(true)
-                .default_size(SIDEBAR_WIDTH)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
-                .show(ui, |ui| {
-                    file_tree::show(ui, tree, shown, &unsaved, scroll_to, fonts.regular.clone())
-                });
-            ui.painter().vline(
-                panel.response.rect.left(),
-                panel.response.rect.y_range(),
-                egui::Stroke::new(1.0, BORDER),
-            );
-            let action = panel.inner;
-            match action {
-                TreeAction::Toggle(dir) => {
-                    if tree.toggle(&dir) {
-                        tree.load_dir(dir);
-                    }
-                }
-                TreeAction::Open(path, preview) => {
-                    self.picker.close();
-                    tree_open = Some((tree.root.join(path), preview));
-                }
-                TreeAction::None => {}
-            }
-        }
+        let tree_open = if self.show_tree {
+            self.show_tree(ui, fonts.regular.clone())
+        } else {
+            None
+        };
         if let Some((path, preview)) = tree_open {
             self.open_path(path, preview);
         }
 
-        if self.open_error.is_some() {
-            let left = OPEN_ERROR_SHOWN.saturating_sub(self.open_error_at.elapsed());
+        if let Some((_, at)) = &self.open_error {
+            let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());
             if left.is_zero() {
                 self.open_error = None;
             } else {
@@ -622,7 +625,7 @@ impl eframe::App for App {
                     egui::Stroke::new(1.0, BORDER),
                     egui::StrokeKind::Inside,
                 );
-                if let Some(error) = &self.open_error {
+                if let Some((error, _)) = &self.open_error {
                     let width = panel.width() - 2.0 * STRIP_MARGIN;
                     egui::Area::new(ui.scope_id().with("open-error"))
                         .order(egui::Order::Foreground)

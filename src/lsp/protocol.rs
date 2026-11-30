@@ -104,6 +104,10 @@ pub fn notification(method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "method": method, "params": params })
 }
 
+fn document(path: &Path) -> Value {
+    json!({ "uri": file_uri(path) })
+}
+
 pub fn did_open(path: &Path, language: &str, version: u64, text: &str) -> Value {
     let document =
         json!({ "uri": file_uri(path), "languageId": language, "version": version, "text": text });
@@ -111,13 +115,7 @@ pub fn did_open(path: &Path, language: &str, version: u64, text: &str) -> Value 
 }
 
 pub fn did_change(path: &Path, version: u64, text: &str) -> Value {
-    notification(
-        "textDocument/didChange",
-        json!({
-            "textDocument": { "uri": file_uri(path), "version": version },
-            "contentChanges": [{ "text": text }]
-        }),
-    )
+    changed(path, version, json!([{ "text": text }]))
 }
 
 /// Tells the server only what changed. The changes apply in order, each to the text the one before it left.
@@ -129,6 +127,10 @@ pub fn did_change_ranges(path: &Path, version: u64, changes: &[TextChange]) -> V
             json!({ "range": range, "text": change.text })
         })
         .collect();
+    changed(path, version, changes.into())
+}
+
+fn changed(path: &Path, version: u64, changes: Value) -> Value {
     notification(
         "textDocument/didChange",
         json!({
@@ -141,7 +143,7 @@ pub fn did_change_ranges(path: &Path, version: u64, changes: &[TextChange]) -> V
 pub fn did_close(path: &Path) -> Value {
     notification(
         "textDocument/didClose",
-        json!({ "textDocument": { "uri": file_uri(path) } }),
+        json!({ "textDocument": document(path) }),
     )
 }
 
@@ -150,24 +152,29 @@ pub fn diagnostic_request(id: u64, path: &Path) -> Value {
     request(
         id,
         "textDocument/diagnostic",
-        json!({ "textDocument": { "uri": file_uri(path) } }),
+        json!({ "textDocument": document(path) }),
     )
 }
 
 /// A request about one place in a document: `textDocument/completion`, `hover` or `definition`. The column is in UTF-16 units.
-pub fn position_request(id: u64, method: &str, path: &Path, line: usize, column: usize) -> Value {
+pub fn position_request(id: u64, method: &str, path: &Path, at: Position) -> Value {
     request(
         id,
         method,
-        json!({
-            "textDocument": { "uri": file_uri(path) },
-            "position": { "line": line, "character": column }
-        }),
+        json!({ "textDocument": document(path), "position": position(at) }),
     )
 }
 
 /// A place in a document as servers address it: a line and a column in UTF-16 units.
 pub type Position = (usize, usize);
+
+fn index(value: &Value, pointer: &str) -> Option<usize> {
+    Some(value.pointer(pointer)?.as_u64()? as usize)
+}
+
+fn read_position(value: &Value) -> Option<Position> {
+    Some((index(value, "/line")?, index(value, "/character")?))
+}
 
 fn position(at: Position) -> Value {
     json!({ "line": at.0, "character": at.1 })
@@ -178,7 +185,7 @@ pub fn rename_request(id: u64, path: &Path, at: Position, name: &str) -> Value {
         id,
         "textDocument/rename",
         json!({
-            "textDocument": { "uri": file_uri(path) },
+            "textDocument": document(path),
             "position": position(at),
             "newName": name
         }),
@@ -190,7 +197,7 @@ pub fn formatting_request(id: u64, path: &Path, indent: &str) -> Value {
     request(
         id,
         "textDocument/formatting",
-        json!({ "textDocument": { "uri": file_uri(path) }, "options": options }),
+        json!({ "textDocument": document(path), "options": options }),
     )
 }
 
@@ -202,10 +209,7 @@ pub fn code_action_request(
     end: Position,
     reported: &[Value],
 ) -> Value {
-    let line = |problem: &Value, edge: &str| {
-        let line = problem.pointer(&format!("/range/{edge}/line"));
-        line.and_then(Value::as_u64).map(|line| line as usize)
-    };
+    let line = |problem: &Value, edge: &str| index(problem, &format!("/range/{edge}/line"));
     let touching: Vec<&Value> = reported
         .iter()
         .filter(|problem| {
@@ -217,21 +221,19 @@ pub fn code_action_request(
         id,
         "textDocument/codeAction",
         json!({
-            "textDocument": { "uri": file_uri(path) },
+            "textDocument": document(path),
             "range": { "start": position(start), "end": position(end) },
             "context": { "diagnostics": touching }
         }),
     )
 }
 
-/// The problems in a server's message as it sent them, with the file they are for when the message says. They are kept to send back when asking for fixes.
-pub fn reported(message: &Value) -> Option<(Option<PathBuf>, Vec<Value>)> {
-    if let Some(items) = message.pointer("/result/items").and_then(Value::as_array) {
-        return Some((None, items.clone()));
-    }
-    let path = uri_path(message.pointer("/params/uri")?.as_str()?)?;
-    let items = message.pointer("/params/diagnostics")?.as_array()?;
-    Some((Some(path), items.clone()))
+/// The problems in a server's message as it sent them. They are kept to send back when asking for fixes.
+pub fn reported(message: &Value) -> Option<Vec<Value>> {
+    let items = message
+        .pointer("/result/items")
+        .or(message.pointer("/params/diagnostics"))?;
+    items.as_array().cloned()
 }
 
 /// One replacement in a document.
@@ -247,17 +249,10 @@ pub type FileEdits = Vec<(PathBuf, Vec<TextEdit>)>;
 
 /// Reads a list of replacements for one document, as formatting answers with.
 pub fn text_edits(edits: &Value) -> Vec<TextEdit> {
-    let number = |value: &Value, pointer: &str| Some(value.pointer(pointer)?.as_u64()? as usize);
     let read = |edit: &Value| {
         Some(TextEdit {
-            start: (
-                number(edit, "/range/start/line")?,
-                number(edit, "/range/start/character")?,
-            ),
-            end: (
-                number(edit, "/range/end/line")?,
-                number(edit, "/range/end/character")?,
-            ),
+            start: read_position(edit.pointer("/range/start")?)?,
+            end: read_position(edit.pointer("/range/end")?)?,
             text: edit.get("newText")?.as_str()?.to_owned(),
         })
     };
@@ -442,17 +437,17 @@ pub fn locations(response: &Value) -> Vec<Location> {
     let result = response.get("result");
     let one = result.filter(|result| result.is_object()).into_iter();
     let many = result.and_then(Value::as_array).into_iter().flatten();
-    let number = |value: &Value, pointer: &str| value.pointer(pointer)?.as_u64();
     one.chain(many)
         .filter_map(|found| {
             let uri = found.get("uri").or(found.get("targetUri"))?.as_str()?;
             let start = found
                 .pointer("/range/start")
                 .or(found.pointer("/targetSelectionRange/start"))?;
+            let (line, column) = read_position(start)?;
             Some(Location {
                 path: uri_path(uri)?,
-                line: number(start, "/line")? as usize,
-                column: number(start, "/character")? as usize,
+                line,
+                column,
             })
         })
         .collect()
@@ -486,22 +481,16 @@ pub fn published(message: &Value, source: &'static str) -> Option<(PathBuf, Vec<
 
 /// Hints are left out: servers use them for faded unused code, not for problems.
 fn problems(items: &Value, source: &'static str) -> Vec<Diagnostic> {
-    let number = |value: &Value, pointer: &str| {
-        value
-            .pointer(pointer)
-            .and_then(Value::as_u64)
-            .map(|number| number as usize)
-    };
     let found = items.as_array().into_iter().flatten().filter_map(|entry| {
-        let severity = match number(entry, "/severity") {
+        let severity = match index(entry, "/severity") {
             Some(1) | None => Severity::Error,
             Some(2 | 3) => Severity::Warning,
             Some(_) => return None,
         };
-        let line = number(entry, "/range/start/line")?;
-        let start = number(entry, "/range/start/character")?;
-        let end = match number(entry, "/range/end/character") {
-            Some(end) if number(entry, "/range/end/line") == Some(line) => end,
+        let line = index(entry, "/range/start/line")?;
+        let start = index(entry, "/range/start/character")?;
+        let end = match index(entry, "/range/end/character") {
+            Some(end) if index(entry, "/range/end/line") == Some(line) => end,
             _ => usize::MAX,
         };
         Some(Diagnostic {
@@ -725,15 +714,12 @@ mod tests {
             json!([problem(4)])
         );
         let pulled = json!({ "id": 3, "result": { "kind": "full", "items": [problem(1)] } });
-        assert_eq!(reported(&pulled), Some((None, vec![problem(1)])));
+        assert_eq!(reported(&pulled), Some(vec![problem(1)]));
         let pushed = notification(
             "textDocument/publishDiagnostics",
             json!({ "uri": "file:///p/a.ts", "diagnostics": [problem(2)] }),
         );
-        assert_eq!(
-            reported(&pushed),
-            Some((Some("/p/a.ts".into()), vec![problem(2)]))
-        );
+        assert_eq!(reported(&pushed), Some(vec![problem(2)]));
         assert_eq!(reported(&json!({ "id": 3, "result": null })), None);
     }
 }

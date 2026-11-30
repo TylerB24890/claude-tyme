@@ -7,7 +7,7 @@ use super::command::word_at;
 use super::command::{self, Command};
 use super::diagnostics::{self, Diagnostic};
 use super::document::{After, Edit, Kind};
-use super::document::{Applied, Document, Selection};
+use super::document::{Applied, Document, Selection, char_index};
 use super::find::Find;
 use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
@@ -32,7 +32,7 @@ pub enum Notice {
     Deleted,
     Conflict,
     Merging,
-    MergeFailed(String),
+    Error(String),
 }
 
 #[derive(PartialEq, Debug)]
@@ -224,6 +224,43 @@ impl OpenFile {
         }
     }
 
+    /// Asks what the server can do about the selection, or about the cursor's line when nothing is selected, which is where a problem's fix is offered.
+    pub fn ask_for_actions(&mut self) {
+        let rope = self.doc.rope();
+        let range = self.doc.primary().range();
+        let line = rope.char_to_line(range.start);
+        let whole_line = rope.line_to_char(line)..command::at_column(rope, line, usize::MAX);
+        let range = if range.is_empty() { whole_line } else { range };
+        self.ask = Some(Ask::Actions(range.start, range.end));
+    }
+
+    /// Opens find with the selected text as the query when it is on one line.
+    pub fn open_find(&mut self) {
+        let selected = command::selected_text(&self.doc);
+        let find = self.find.get_or_insert_with(Find::default);
+        if !selected.is_empty() && !selected.contains('\n') {
+            find.query = selected;
+        }
+    }
+
+    pub fn step_find(&mut self, forward: bool) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.refresh(&mut self.doc);
+        let range = self.doc.primary().range();
+        let found = if forward {
+            find.next(range.end)
+        } else {
+            find.previous(range.start)
+        };
+        if let Some(found) = found {
+            self.doc
+                .set_selections(vec![Selection::new(found.start, found.end)]);
+            self.reveal = true;
+        }
+    }
+
     /// Carries out the highlighted offer: its changes are applied if the server sent them, and asked for otherwise.
     pub fn choose_action(&mut self, index: usize) {
         let Some((mut offered, _)) = self.actions.take() else {
@@ -248,8 +285,7 @@ impl OpenFile {
     /// Moves the cursor to a line and UTF-16 column and scrolls there.
     pub fn go_to(&mut self, line: usize, column: usize) {
         let rope = self.doc.rope();
-        let line = line.min(rope.len_lines() - 1);
-        let at = diagnostics::char_index(rope, line, column);
+        let at = char_index(rope, line, column);
         self.doc.set_selections(vec![Selection::caret(at)]);
         self.reveal = true;
     }
@@ -363,8 +399,16 @@ pub struct OpenFiles {
 }
 
 impl OpenFiles {
+    pub fn position(&self, path: &Path) -> Option<usize> {
+        self.files.iter().position(|file| file.path == path)
+    }
+
+    pub fn find_mut(&mut self, path: &Path) -> Option<&mut OpenFile> {
+        self.files.iter_mut().find(|file| file.path == path)
+    }
+
     pub fn open(&mut self, path: PathBuf, label: String, preview: bool) -> io::Result<()> {
-        if let Some(index) = self.files.iter().position(|file| file.path == path) {
+        if let Some(index) = self.position(&path) {
             self.shown = index;
             self.files[index].preview &= preview;
             return Ok(());
@@ -420,14 +464,15 @@ pub fn apply_to_disk(path: &Path, edits: &[TextEdit]) -> io::Result<()> {
 
 fn apply(document: &mut Document, edits: &[TextEdit]) -> Vec<Applied> {
     let rope = document.rope();
-    let place = |(line, column): (usize, usize)| {
-        diagnostics::char_index(rope, line.min(rope.len_lines() - 1), column)
-    };
+    let place = |(line, column): (usize, usize)| char_index(rope, line, column);
     let edits = edits
         .iter()
-        .map(|edit| Edit {
-            range: place(edit.start)..place(edit.end).max(place(edit.start)),
-            text: edit.text.clone(),
+        .map(|edit| {
+            let start = place(edit.start);
+            Edit {
+                range: start..place(edit.end).max(start),
+                text: edit.text.clone(),
+            }
         })
         .collect();
     document.edit(Kind::Other, edits, After::Mapped)

@@ -1,7 +1,7 @@
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, BufWriter};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::protocol::{initialize, notification, read_message, reply, write_message};
 
-pub const FIRST_REQUEST_ID: u64 = 3;
+const FIRST_REQUEST_ID: u64 = 3;
 
 const INITIALIZE_ID: u64 = 1;
 const SHUTDOWN_ID: u64 = 2;
@@ -19,7 +19,8 @@ const EXIT_POLLS: usize = 20;
 pub struct Server {
     child: Option<Child>,
     pid: u32,
-    stdin: ChildStdin,
+    /// Written on its own thread, so a server slow to read never stalls a frame.
+    outgoing: Sender<Value>,
     incoming: Receiver<Value>,
     ready: bool,
     queued: Vec<Value>,
@@ -55,24 +56,33 @@ impl Server {
             drop(sender);
             wake();
         });
-        let mut server = Server {
+        let (outgoing, to_write) = mpsc::channel::<Value>();
+        thread::spawn(move || {
+            let mut writer = BufWriter::new(stdin);
+            for message in to_write {
+                if write_message(&mut writer, &message).is_err() {
+                    return;
+                }
+            }
+        });
+        let server = Server {
             pid: child.id(),
             child: Some(child),
-            stdin,
+            outgoing,
             incoming,
             ready: false,
             queued: Vec::new(),
             next_id: FIRST_REQUEST_ID,
             capabilities: Value::Null,
         };
-        server.write(&initialize(INITIALIZE_ID, root));
+        server.write(initialize(INITIALIZE_ID, root));
         Ok(server)
     }
 
     /// A server ignores everything sent before it has answered `initialize`, so earlier messages wait.
     pub fn send(&mut self, message: Value) {
         if self.ready {
-            self.write(&message);
+            self.write(message);
         } else {
             self.queued.push(message);
         }
@@ -124,37 +134,37 @@ impl Server {
                 Err(TryRecvError::Empty) => return (messages, true),
                 Err(TryRecvError::Disconnected) => return (messages, false),
             };
-            let initialized =
-                message.get("id") == Some(&json!(INITIALIZE_ID)) && message.get("method").is_none();
+            let initialized = message.get("id").and_then(Value::as_u64) == Some(INITIALIZE_ID)
+                && message.get("method").is_none();
             if initialized {
                 self.ready = true;
                 self.capabilities = message
                     .pointer("/result/capabilities")
                     .cloned()
                     .unwrap_or_default();
-                self.write(&notification("initialized", json!({})));
+                self.write(notification("initialized", json!({})));
                 for queued in std::mem::take(&mut self.queued) {
-                    self.write(&queued);
+                    self.write(queued);
                 }
             } else {
                 if let Some(reply) = reply(&message) {
-                    self.write(&reply);
+                    self.write(reply);
                 }
                 messages.push(message);
             }
         }
     }
 
-    fn write(&mut self, message: &Value) {
-        let _ = write_message(&mut self.stdin, message);
+    fn write(&self, message: Value) {
+        let _ = self.outgoing.send(message);
     }
 }
 
 /// The server rejects `shutdown` and `exit` that carry a `params` field, even a null one.
 impl Drop for Server {
     fn drop(&mut self) {
-        self.write(&json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }));
-        self.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
+        self.write(json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }));
+        self.write(json!({ "jsonrpc": "2.0", "method": "exit" }));
         let Some(mut child) = self.child.take() else {
             return;
         };

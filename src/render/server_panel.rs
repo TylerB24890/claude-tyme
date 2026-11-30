@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::background::in_background;
 use crate::lsp::LanguageServers;
 use crate::render::theme::STATUS_COLOR;
-use crate::tab::in_background;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 

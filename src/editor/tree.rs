@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use crate::background::in_background;
 use crate::project_files;
-use crate::tab::in_background;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {

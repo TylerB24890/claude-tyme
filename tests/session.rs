@@ -1,12 +1,14 @@
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::tty::{Options, Shell};
 use tyme_term::terminal::session::{GridSize, Session};
 use tyme_term::terminal::signals::Signal;
+
+use common::{screen_text, wait_until};
 
 fn spawn(program: &str, args: &[&str]) -> Session {
     let options = Options {
@@ -23,27 +25,6 @@ fn spawn(program: &str, args: &[&str]) -> Session {
         cell_height: 16,
     };
     Session::spawn(&options, size, Arc::new(|| {})).unwrap()
-}
-
-fn screen_text(session: &Session) -> String {
-    let emulator = session.emulator();
-    let grid = emulator.term.grid();
-    let mut text = String::new();
-    for row in 0..grid.screen_lines() {
-        for col in 0..grid.columns() {
-            text.push(grid[Line(row as i32)][Column(col)].c);
-        }
-        text.push('\n');
-    }
-    text
-}
-
-fn wait_until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test]

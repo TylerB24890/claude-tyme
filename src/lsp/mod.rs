@@ -11,13 +11,15 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use serde_json::Value;
 
+use crate::background::in_background;
 use crate::editor::assist::indent_unit;
 use crate::editor::diagnostics::{self, Diagnostic};
+use crate::editor::document::position;
 use crate::editor::open_file::OpenFile;
 use crate::editor::project_tool;
-use crate::tab::in_background;
 use protocol::{
     Action, Completion, FileEdits, Location, diagnostic_request, did_change, did_close, did_open,
+    position_request,
 };
 use server::Server;
 
@@ -381,19 +383,21 @@ impl Running {
             return;
         };
         let rope = file.doc.rope();
-        let place = |at: usize| diagnostics::position(rope, at);
+        let place = |at: usize| position(rope, at);
         let id = self.server.next_id();
         let (capability, request) = match &ask {
-            Ask::Completion(at) | Ask::Hover(at) | Ask::Definition(at) => {
-                let (method, capability) = match ask {
-                    Ask::Completion(_) => ("textDocument/completion", "completionProvider"),
-                    Ask::Hover(_) => ("textDocument/hover", "hoverProvider"),
-                    _ => ("textDocument/definition", "definitionProvider"),
-                };
-                let (line, column) = place(*at);
-                let request = protocol::position_request(id, method, &file.path, line, column);
-                (capability, request)
-            }
+            Ask::Completion(at) => (
+                "completionProvider",
+                position_request(id, "textDocument/completion", &file.path, place(*at)),
+            ),
+            Ask::Hover(at) => (
+                "hoverProvider",
+                position_request(id, "textDocument/hover", &file.path, place(*at)),
+            ),
+            Ask::Definition(at) => (
+                "definitionProvider",
+                position_request(id, "textDocument/definition", &file.path, place(*at)),
+            ),
             Ask::Rename(at, name) => (
                 "renameProvider",
                 protocol::rename_request(id, &file.path, place(*at), name),
@@ -436,7 +440,7 @@ impl Running {
                 return None;
             }
             let (path, found) = protocol::published(message, source)?;
-            if let Some((_, reported)) = protocol::reported(message) {
+            if let Some(reported) = protocol::reported(message) {
                 self.reported.insert(path.clone(), reported);
             }
             return Some((path, News::Problems(found)));
@@ -445,7 +449,7 @@ impl Running {
         Some(match self.asked.remove(&id)? {
             Asked::Problems(path) => {
                 let found = protocol::diagnostics(message, source)?;
-                if let Some((_, reported)) = protocol::reported(message) {
+                if let Some(reported) = protocol::reported(message) {
                     self.reported.insert(path.clone(), reported);
                 }
                 (path, News::Problems(found))

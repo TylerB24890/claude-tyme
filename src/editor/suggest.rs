@@ -8,7 +8,8 @@ use crate::lsp::protocol::Completion;
 pub struct Suggestions {
     /// Where the word being completed starts, as a character offset.
     anchor: usize,
-    items: Vec<Completion>,
+    /// Each candidate with its label lowercased, since the list is narrowed on every frame.
+    items: Vec<(String, Completion)>,
     pub selected: usize,
 }
 
@@ -17,7 +18,10 @@ impl Suggestions {
     pub fn new(rope: &Rope, at: usize, items: Vec<Completion>) -> Option<Suggestions> {
         let suggestions = Suggestions {
             anchor: word_start(rope, at.min(rope.len_chars())),
-            items,
+            items: items
+                .into_iter()
+                .map(|item| (item.label.to_lowercase(), item))
+                .collect(),
             selected: 0,
         };
         (!suggestions.items.is_empty()).then_some(suggestions)
@@ -32,8 +36,12 @@ impl Suggestions {
         if !typed.chars().all(is_word) {
             return None;
         }
-        let fits = |item: &&Completion| item.label.to_lowercase().starts_with(&typed);
-        let matching: Vec<&Completion> = self.items.iter().filter(fits).collect();
+        let matching: Vec<&Completion> = self
+            .items
+            .iter()
+            .filter(|(lowered, _)| lowered.starts_with(&typed))
+            .map(|(_, item)| item)
+            .collect();
         (!matching.is_empty()).then_some(matching)
     }
 

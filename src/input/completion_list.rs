@@ -7,10 +7,11 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, FontId, Margin, ScrollArea, Sense};
 
 use super::completion::{AtQuery, Entry, Match, Span, find_query, insert_text, rank, row_spans};
-use crate::render::theme::{ACCENT, SELECTED, STATUS_COLOR, TEXT, card_frame};
+use crate::render::theme::{
+    ACCENT, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, card_frame, row as list_row,
+};
 
 const VISIBLE_ROWS: f32 = 8.0;
-const ROW_MARGIN: i8 = 2;
 pub(crate) const LOADING_REPAINT: Duration = Duration::from_millis(50);
 const CARD_GAP: f32 = 5.0;
 
@@ -193,21 +194,15 @@ fn row(
         };
         job.append(&path[range], 0.0, TextFormat::simple(font.clone(), color));
     }
-    egui::Frame::NONE
-        .fill(if selected {
-            SELECTED
-        } else {
-            egui::Color32::TRANSPARENT
-        })
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(6, ROW_MARGIN))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(job).truncate());
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let fill = if selected {
+        SELECTED
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let margin = Margin::symmetric(6, ROW_MARGIN);
+    list_row(ui, fill, 4, margin, Sense::click(), |ui| {
+        ui.add(egui::Label::new(job).truncate());
+    })
 }
 
 #[cfg(test)]

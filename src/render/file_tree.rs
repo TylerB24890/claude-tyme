@@ -6,10 +6,11 @@ use eframe::egui::{
 
 use crate::editor::open_file::is_markdown;
 use crate::editor::tree::{FileTree, Node};
-use crate::render::theme::{ACCENT, FOLDER, SELECTED, STATUS_COLOR, TEXT};
+use crate::render::theme::{
+    ACCENT, FOLDER, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, row as list_row,
+};
 
 const INDENT: f32 = 12.0;
-const ROW_MARGIN: i8 = 2;
 pub const ICON: f32 = 12.0;
 const ICON_STROKE: f32 = 1.2;
 const FOLD: f32 = 3.0;
@@ -52,36 +53,28 @@ pub fn show(
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let response = egui::Frame::NONE
-                .fill(fill)
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(6, ROW_MARGIN))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add_space(depth as f32 * INDENT);
-                        let marker = match (node.is_dir, tree.is_expanded(&node.path)) {
-                            (true, true) => "▾",
-                            (true, false) => "▸",
-                            (false, _) => " ",
-                        };
-                        ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
-                        let (icon, _) =
-                            ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
-                        paint_icon(ui.painter(), icon, node, &font);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{}{dot}", node.name))
-                                    .font(font.clone())
-                                    .color(TEXT),
-                            )
-                            .truncate(),
-                        );
-                    });
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let margin = Margin::symmetric(6, ROW_MARGIN);
+            let response = list_row(ui, fill, 6, margin, Sense::click(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(depth as f32 * INDENT);
+                    let marker = match (node.is_dir, tree.is_expanded(&node.path)) {
+                        (true, true) => "▾",
+                        (true, false) => "▸",
+                        (false, _) => " ",
+                    };
+                    ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
+                    let (icon, _) = ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
+                    paint_icon(ui.painter(), icon, node, &font);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}{dot}", node.name))
+                                .font(font.clone())
+                                .color(TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
             if response.double_clicked() && !node.is_dir {
                 action = TreeAction::Open(node.path.clone(), false);
             } else if response.clicked() {
