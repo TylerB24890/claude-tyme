@@ -71,6 +71,11 @@ pub fn claude_submit(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// Claude Code's Ctrl+U deletes one line, so each line takes a Ctrl+U plus a Backspace for its newline. Both do nothing on an empty input.
+pub fn claude_clear_input(lines: usize) -> Vec<u8> {
+    b"\x15\x7f".repeat(lines)
+}
+
 fn cursor_key(letter: u8, modifier: u8, application: bool) -> Vec<u8> {
     if modifier > 1 {
         format!("\x1b[1;{modifier}{}", letter as char).into_bytes()

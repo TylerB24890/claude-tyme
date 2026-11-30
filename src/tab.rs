@@ -38,7 +38,7 @@ use crate::render::sidebar::{FileRow, TabRow};
 use crate::render::theme::{CLAUDE, STATUS_COLOR};
 use crate::session::support_dir;
 use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
-use crate::terminal::keys::claude_submit;
+use crate::terminal::keys::{claude_clear_input, claude_submit};
 use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::{ClaudeSignal, Signal};
 
@@ -94,6 +94,8 @@ pub struct Tab {
     shell_history_load: Receiver<Vec<String>>,
     claude_history_load: Receiver<Vec<String>>,
     recalled: Option<String>,
+    last_prompt: String,
+    prompt_restored: bool,
     held: Vec<egui::Event>,
     submit_pending: bool,
     pasted_images: usize,
@@ -147,6 +149,8 @@ impl Tab {
             }),
             claude_history_load: mpsc::channel().1,
             recalled: None,
+            last_prompt: String::new(),
+            prompt_restored: false,
             held: Vec::new(),
             submit_pending: false,
             pasted_images: 0,
@@ -713,8 +717,12 @@ impl Tab {
     fn apply(&mut self, ctx: &egui::Context, routed: Route) {
         match routed {
             Route::Pty(bytes) | Route::Handoff(bytes) => {
-                if self.mode.is_claude() && bytes == b"\x1b" && self.interrupt() {
-                    self.mode = self.mode.next(&ModeEvent::Handoff);
+                if self.mode.is_claude()
+                    && bytes == b"\x1b"
+                    && self.interrupt()
+                    && self.input.text().is_empty()
+                {
+                    self.input.set_text(ctx, self.last_prompt.clone());
                 }
                 self.write_input(bytes);
             }
@@ -744,7 +752,11 @@ impl Tab {
                 return;
             }
             let text = self.input.take();
+            if std::mem::take(&mut self.prompt_restored) {
+                self.write_input(claude_clear_input(self.last_prompt.lines().count().max(1)));
+            }
             self.write_input(claude_submit(&text));
+            self.last_prompt.clone_from(&text);
             self.history_mut().push(text);
         } else {
             if self.submit_pending {
@@ -854,11 +866,12 @@ impl Tab {
     }
 
     /// Claude Code runs no Stop hook when Escape interrupts a turn, so nothing else would end Working.
-    /// It also puts the cancelled prompt back in its own input, so the box hands over to Claude rather than prepend that text to the next submit.
+    /// It also puts the cancelled prompt back in its own input, under the box, where the next submit would append to it.
     fn interrupt(&mut self) -> bool {
         let working = self.activity == Activity::Working;
         if working {
             self.activity = Activity::Idle;
+            self.prompt_restored = true;
         }
         working
     }
