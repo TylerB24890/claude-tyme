@@ -684,7 +684,7 @@ fn paint(
     let primary = file.doc.primary();
     let current = primary.is_empty().then(|| rope.char_to_line(primary.head));
     let brackets = bracket_pair(ui, id, file);
-    let caret_on = focused && caret_visible(ui, id, file);
+    let caret_on = focused && file.diff.is_none() && caret_visible(ui, id, file);
     let selection_color = ui.visuals().selection.bg_fill;
     let mut measured = Vec::new();
 

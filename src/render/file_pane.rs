@@ -40,12 +40,12 @@ pub fn show(
     let close = ui
         .horizontal(|ui| {
             let dot = if file.dirty() { " ●" } else { "" };
-            let changes = if file.diff.is_some() {
-                " (changes)"
+            let read_only = if file.diff.is_some() {
+                " (read-only)"
             } else {
                 ""
             };
-            ui.label(format!("{}{changes}{dot}", file.label));
+            ui.label(format!("{}{read_only}{dot}", file.label));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = ui.add(Button::new("×").frame(false)).clicked();
                 if is_markdown(&file.path) && file.diff.is_none() {
