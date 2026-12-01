@@ -80,7 +80,7 @@ pub fn claude_command(shell: &Path, prompt_dirs: &[&Path]) -> Command {
     for dir in prompt_dirs {
         command.arg("--add-dir").arg(dir);
     }
-    command.env_remove("TYME_TERM");
+    command.env_remove("CLAUDE_TYME");
     command
 }
 
@@ -161,7 +161,7 @@ mod tests {
         assert!(
             command
                 .get_envs()
-                .any(|(k, v)| k == "TYME_TERM" && v.is_none())
+                .any(|(k, v)| k == "CLAUDE_TYME" && v.is_none())
         );
     }
 

@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tyme_term::input::highlight::load_names;
-use tyme_term::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
-use tyme_term::terminal::session::{GridSize, Session};
-use tyme_term::terminal::signals::Signal;
+use claude_tyme::input::highlight::load_names;
+use claude_tyme::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
+use claude_tyme::terminal::session::{GridSize, Session};
+use claude_tyme::terminal::signals::Signal;
 
 use common::{screen_text, wait_until};
 
@@ -24,7 +24,7 @@ impl TestShell {
         let root = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("tyme-test-{name}-{}", std::process::id()));
+            .join(format!("claude-tyme-test-{name}-{}", std::process::id()));
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(".zshrc"), "").unwrap();

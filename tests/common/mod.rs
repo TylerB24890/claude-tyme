@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use tyme_term::terminal::session::Session;
+use claude_tyme::terminal::session::Session;
 
 /// Every cell of the screen, trailing blanks included.
 pub fn screen_text(session: &Session) -> String {

@@ -666,6 +666,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude-tyme"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "eframe",
+ "egui_commonmark",
+ "image",
+ "libc",
+ "muda",
+ "regex",
+ "ropey",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-css",
+ "tree-sitter-highlight",
+ "tree-sitter-html",
+ "tree-sitter-javascript",
+ "tree-sitter-json",
+ "tree-sitter-md",
+ "tree-sitter-php",
+ "tree-sitter-rust",
+ "tree-sitter-scss",
+ "tree-sitter-typescript",
+ "tree-sitter-vue-next",
+ "tree-sitter-yaml",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3806,35 +3835,6 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-
-[[package]]
-name = "tyme-term"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "eframe",
- "egui_commonmark",
- "image",
- "libc",
- "muda",
- "regex",
- "ropey",
- "serde_json",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-css",
- "tree-sitter-highlight",
- "tree-sitter-html",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-md",
- "tree-sitter-php",
- "tree-sitter-rust",
- "tree-sitter-scss",
- "tree-sitter-typescript",
- "tree-sitter-vue-next",
- "tree-sitter-yaml",
-]
 
 [[package]]
 name = "type-map"

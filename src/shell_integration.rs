@@ -48,7 +48,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
 fn create_session_dir(temp: &Path) -> io::Result<PathBuf> {
     loop {
         let count = SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
-        let dir = temp.join(format!("tyme-term-{}-{count}", std::process::id()));
+        let dir = temp.join(format!("claude-tyme-{}-{count}", std::process::id()));
         match DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -67,18 +67,18 @@ pub fn tty_options(
     let mut env = HashMap::from([
         ("HOME".to_owned(), home.clone()),
         ("ZDOTDIR".to_owned(), zsh_dir.clone()),
-        ("TYME_TERM_ZSH_DIR".to_owned(), zsh_dir),
-        ("TYME_TERM".to_owned(), "1".to_owned()),
+        ("CLAUDE_TYME_ZSH_DIR".to_owned(), zsh_dir),
+        ("CLAUDE_TYME".to_owned(), "1".to_owned()),
         (
-            "TYME_TERM_DIR".to_owned(),
+            "CLAUDE_TYME_DIR".to_owned(),
             paths.session_dir.display().to_string(),
         ),
         ("TERM".to_owned(), "xterm-256color".to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
-        ("TERM_PROGRAM".to_owned(), "tyme-term".to_owned()),
+        ("TERM_PROGRAM".to_owned(), "claude-tyme".to_owned()),
     ]);
     if let Some(zdotdir) = parent_env.get("ZDOTDIR") {
-        env.insert("TYME_TERM_USER_ZDOTDIR".to_owned(), zdotdir.clone());
+        env.insert("CLAUDE_TYME_USER_ZDOTDIR".to_owned(), zdotdir.clone());
     }
     if !parent_env.contains_key("LANG") && !parent_env.contains_key("LC_ALL") {
         env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
@@ -154,7 +154,7 @@ mod tests {
         let temp = fixture("si-reuse");
         let next = SESSION_COUNT.load(Ordering::Relaxed);
         let taken: Vec<PathBuf> = (next..next + 3)
-            .map(|count| temp.join(format!("tyme-term-{}-{count}", std::process::id())))
+            .map(|count| temp.join(format!("claude-tyme-{}-{count}", std::process::id())))
             .collect();
         for dir in &taken {
             fs::create_dir(dir).unwrap();
@@ -167,10 +167,10 @@ mod tests {
     fn tty_options_passes_user_zdotdir() {
         assert_eq!(
             env_with(&[("ZDOTDIR", "/x")])
-                .get("TYME_TERM_USER_ZDOTDIR")
+                .get("CLAUDE_TYME_USER_ZDOTDIR")
                 .map(String::as_str),
             Some("/x")
         );
-        assert_eq!(env_with(&[]).get("TYME_TERM_USER_ZDOTDIR"), None);
+        assert_eq!(env_with(&[]).get("CLAUDE_TYME_USER_ZDOTDIR"), None);
     }
 }

@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn start_dir_falls_back_to_home_when_dir_is_gone() {
         let home = std::env::temp_dir();
-        let gone = home.join("tyme-term-no-such-dir");
+        let gone = home.join("claude-tyme-no-such-dir");
         assert_eq!(start_dir(&gone, &home), home.as_path());
         assert_eq!(start_dir(&home, Path::new("/")), home.as_path());
     }
@@ -828,7 +828,7 @@ mod tests {
 
     #[test]
     fn load_history_of_a_missing_file_is_empty() {
-        let path = std::env::temp_dir().join("tyme-term-no-such-history");
+        let path = std::env::temp_dir().join("claude-tyme-no-such-history");
         let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
         assert!(entries.recv().unwrap().is_empty());
     }

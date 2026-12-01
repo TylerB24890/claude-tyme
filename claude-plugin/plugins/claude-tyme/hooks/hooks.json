@@ -1,5 +1,5 @@
 {
-  "description": "Tells tyme-term when Claude is waiting for a prompt or asking a question.",
+  "description": "Tells claude-tyme when Claude is waiting for a prompt or asking a question.",
   "hooks": {
     "SessionStart": [
       {

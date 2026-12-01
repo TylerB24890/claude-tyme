@@ -79,11 +79,11 @@ impl Default for SignalScanner {
 
 fn parse_osc(params: &[&[u8]]) -> Option<Signal> {
     match params {
-        [b"777", b"tyme-term", b"prompt"] => Some(Signal::Prompt),
-        [b"777", b"tyme-term", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
-        [b"777", b"tyme-term", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
-        [b"777", b"tyme-term", b"submitted"] => Some(Signal::Submitted),
-        [b"777", b"tyme-term", b"claude", name, ..] => {
+        [b"777", b"claude-tyme", b"prompt"] => Some(Signal::Prompt),
+        [b"777", b"claude-tyme", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
+        [b"777", b"claude-tyme", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
+        [b"777", b"claude-tyme", b"submitted"] => Some(Signal::Submitted),
+        [b"777", b"claude-tyme", b"claude", name, ..] => {
             ClaudeSignal::from_name(name).map(Signal::Claude)
         }
         _ => None,
@@ -104,13 +104,16 @@ mod tests {
 
     #[test]
     fn prompt_mark() {
-        assert_eq!(scan(b"\x1b]777;tyme-term;prompt\x07"), vec![Signal::Prompt]);
+        assert_eq!(
+            scan(b"\x1b]777;claude-tyme;prompt\x07"),
+            vec![Signal::Prompt]
+        );
     }
 
     #[test]
     fn cwd_with_semicolon() {
         assert_eq!(
-            scan(b"\x1b]777;tyme-term;cwd;/tmp/a;b\x07"),
+            scan(b"\x1b]777;claude-tyme;cwd;/tmp/a;b\x07"),
             vec![Signal::Cwd("/tmp/a;b".into())]
         );
     }
@@ -118,7 +121,7 @@ mod tests {
     #[test]
     fn exec_word() {
         assert_eq!(
-            scan(b"\x1b]777;tyme-term;exec;claude\x1b\\"),
+            scan(b"\x1b]777;claude-tyme;exec;claude\x1b\\"),
             vec![Signal::Exec("claude".into())]
         );
     }
@@ -126,7 +129,7 @@ mod tests {
     #[test]
     fn submitted_ack() {
         assert_eq!(
-            scan(b"\x1b]777;tyme-term;submitted\x07"),
+            scan(b"\x1b]777;claude-tyme;submitted\x07"),
             vec![Signal::Submitted]
         );
     }
@@ -134,11 +137,11 @@ mod tests {
     #[test]
     fn claude_events() {
         assert_eq!(
-            scan(b"\x1b]777;tyme-term;claude;permission\x07"),
+            scan(b"\x1b]777;claude-tyme;claude;permission\x07"),
             vec![Signal::Claude(ClaudeSignal::Permission)]
         );
         assert_eq!(
-            scan(b"\x1b]777;tyme-term;claude;stop-failure\x07"),
+            scan(b"\x1b]777;claude-tyme;claude;stop-failure\x07"),
             vec![Signal::Claude(ClaudeSignal::StopFailure)]
         );
     }
@@ -154,9 +157,9 @@ mod tests {
     #[test]
     fn sequence_split_across_reads() {
         let mut scanner = SignalScanner::new();
-        assert_eq!(scanner.scan(b"out\x1b]777;tyme-"), vec![]);
+        assert_eq!(scanner.scan(b"out\x1b]777;claude-ty"), vec![]);
         assert_eq!(
-            scanner.scan(b"term;exec;ls\x07more"),
+            scanner.scan(b"me;exec;ls\x07more"),
             vec![Signal::Exec("ls".into())]
         );
     }

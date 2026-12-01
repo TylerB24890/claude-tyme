@@ -509,7 +509,7 @@ fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
     ui.add_space(TITLEBAR_HEIGHT + 8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
-        ui.label(RichText::new("Tyme").size(16.0).color(TEXT));
+        ui.label(RichText::new("Claude Tyme").size(16.0).color(TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if header_button(ui, "New tab (Cmd+T)", false, paint_plus) {
                 actions.push(SidebarAction::Shortcut(Shortcut::NewTab));

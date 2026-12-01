@@ -20,11 +20,11 @@ use crate::render::server_panel::ServerPanel;
 use crate::render::sidebar::{self, Panels, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::selection::Selection;
-use crate::session::{Entry, Session, support_dir};
+use crate::session::{Entry, Session, adopt_old_support_dir, support_dir};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 
-pub const APP_NAME: &str = "Tyme Term";
+pub const APP_NAME: &str = "Claude Tyme";
 
 const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
@@ -85,6 +85,7 @@ impl App {
             o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
         });
 
+        adopt_old_support_dir(&home);
         let session = Session::load(&home).unwrap_or_else(|| Session::fresh(&home));
         let languages = LanguageServers::new(support_dir(&home).join("servers"));
         let mut app = App {

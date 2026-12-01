@@ -1,15 +1,15 @@
 {
-  "name": "tyme-term",
-  "description": "Claude Code hooks for the tyme-term terminal.",
+  "name": "claude-tyme",
+  "description": "Claude Code hooks for the claude-tyme terminal.",
   "owner": {
     "name": "Tyler Bailey",
     "email": "tylerb.media@gmail.com"
   },
   "plugins": [
     {
-      "name": "tyme-term",
-      "source": "./plugins/tyme-term",
-      "description": "Tells tyme-term when Claude is waiting for a prompt or asking a question."
+      "name": "claude-tyme",
+      "source": "./plugins/claude-tyme",
+      "description": "Tells claude-tyme when Claude is waiting for a prompt or asking a question."
     }
   ]
 }

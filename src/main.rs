@@ -1,5 +1,5 @@
+use claude_tyme::app::{APP_NAME, App};
 use eframe::egui;
-use tyme_term::app::{APP_NAME, App};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

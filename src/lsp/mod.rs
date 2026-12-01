@@ -830,7 +830,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
             project_root(&dir.join("repo/src/deep/a.ts")),
             dir.join("repo")
         );
-        let loose = std::env::temp_dir().join("tyme-term-no-repo-here/a.ts");
+        let loose = std::env::temp_dir().join("claude-tyme-no-repo-here/a.ts");
         assert_eq!(project_root(&loose), loose.parent().unwrap());
     }
 

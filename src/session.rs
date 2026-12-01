@@ -97,7 +97,16 @@ impl Session {
 }
 
 pub fn support_dir(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/tyme-term")
+    home.join("Library/Application Support/claude-tyme")
+}
+
+/// Carries tabs and downloaded servers over from before the app was renamed from tyme-term.
+pub fn adopt_old_support_dir(home: &Path) {
+    let old = home.join("Library/Application Support/tyme-term");
+    let new = support_dir(home);
+    if !new.exists() && old.is_dir() {
+        let _ = fs::rename(old, new);
+    }
 }
 
 fn file(home: &Path) -> PathBuf {

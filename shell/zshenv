@@ -1,7 +1,7 @@
-if [[ -n "${TYME_TERM_USER_ZDOTDIR+x}" ]]; then
-  ZDOTDIR=$TYME_TERM_USER_ZDOTDIR
+if [[ -n "${CLAUDE_TYME_USER_ZDOTDIR+x}" ]]; then
+  ZDOTDIR=$CLAUDE_TYME_USER_ZDOTDIR
 else
   unset ZDOTDIR
 fi
 [[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
-[[ -o interactive ]] && source "$TYME_TERM_ZSH_DIR/integration.zsh"
+[[ -o interactive ]] && source "$CLAUDE_TYME_ZSH_DIR/integration.zsh"

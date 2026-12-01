@@ -69,7 +69,7 @@ pub fn initialize(id: u64, root: &Path) -> Value {
         "initialize",
         json!({
             "processId": std::process::id(),
-            "clientInfo": { "name": "tyme-term" },
+            "clientInfo": { "name": "claude-tyme" },
             "rootUri": file_uri(root),
             "workspaceFolders": [{ "uri": file_uri(root), "name": name.unwrap_or_default() }],
             "capabilities": {

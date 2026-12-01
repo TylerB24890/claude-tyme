@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::tty::{Options, Shell};
-use tyme_term::terminal::session::{GridSize, Session};
-use tyme_term::terminal::signals::Signal;
+use claude_tyme::terminal::session::{GridSize, Session};
+use claude_tyme::terminal::signals::Signal;
 
 use common::{screen_text, wait_until};
 
@@ -55,7 +55,7 @@ fn resize_reaches_child() {
 
 #[test]
 fn signals_reach_session() {
-    let session = spawn("/usr/bin/printf", &["\\033]777;tyme-term;prompt\\007hi"]);
+    let session = spawn("/usr/bin/printf", &["\\033]777;claude-tyme;prompt\\007hi"]);
     wait_until(|| session.signals().contains(&Signal::Prompt));
 }
 
