@@ -1,3 +1,4 @@
+pub mod changes_panel;
 pub mod editor_view;
 pub mod file_pane;
 pub mod file_tree;

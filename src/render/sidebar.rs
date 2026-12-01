@@ -41,6 +41,7 @@ pub struct TabRow {
 #[derive(Clone, Copy)]
 pub struct Panels {
     pub tree: bool,
+    pub changes: bool,
     pub picker: bool,
 }
 
@@ -226,6 +227,16 @@ fn paint_search(painter: &egui::Painter, center: egui::Pos2, color: egui::Color3
         ],
         stroke,
     );
+}
+
+fn paint_changes(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let half = ICON * 0.35;
+    let plus = center - egui::vec2(0.0, ICON * 0.2);
+    painter.hline(plus.x - half..=plus.x + half, plus.y, stroke);
+    painter.vline(plus.x, plus.y - half..=plus.y + half, stroke);
+    let minus = center.y + ICON * 0.45;
+    painter.hline(center.x - half..=center.x + half, minus, stroke);
 }
 
 fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
@@ -513,6 +524,14 @@ fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if header_button(ui, "New tab (Cmd+T)", false, paint_plus) {
                 actions.push(SidebarAction::Shortcut(Shortcut::NewTab));
+            }
+            if header_button(
+                ui,
+                "Toggle changed files (Cmd+Shift+E)",
+                open.changes,
+                paint_changes,
+            ) {
+                actions.push(SidebarAction::Shortcut(Shortcut::ToggleChanges));
             }
             if header_button(ui, "Toggle file explorer (Cmd+E)", open.tree, paint_folder) {
                 actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));

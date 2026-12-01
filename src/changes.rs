@@ -18,6 +18,7 @@ pub struct Change {
     pub status: Status,
 }
 
+#[derive(Clone)]
 pub enum Source {
     Git {
         root: PathBuf,

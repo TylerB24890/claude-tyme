@@ -47,6 +47,7 @@ pub enum TabEvent {
     ResetTitle,
     Attention,
     FilesChanged,
+    ToolDone,
 }
 
 pub struct Tab {
@@ -157,6 +158,7 @@ impl Tab {
         let was_launching = self.launching;
         let was_status = self.status();
         let mut files_changed = false;
+        let mut tool_done = false;
         for signal in self.session.signals() {
             self.activity = self.activity.next(&signal);
             match &signal {
@@ -173,6 +175,7 @@ impl Tab {
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
                 self.repo = repo_info(&self.cwd);
             }
+            tool_done |= signal == Signal::Claude(ClaudeSignal::ToolDone);
             files_changed |= matches!(
                 signal,
                 Signal::Prompt | Signal::Cwd(_) | Signal::Claude(ClaudeSignal::Stop)
@@ -181,6 +184,9 @@ impl Tab {
         }
         if files_changed {
             tab_events.push(TabEvent::FilesChanged);
+        }
+        if tool_done {
+            tab_events.push(TabEvent::ToolDone);
         }
         let status = self.status();
         if status != was_status && status.needs_attention() {
@@ -589,6 +595,10 @@ impl Tab {
         self.repo
             .as_ref()
             .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone())
+    }
+
+    pub fn session_dir(&self) -> &Path {
+        &self.paths.session_dir
     }
 
     pub fn in_repo(&self) -> bool {

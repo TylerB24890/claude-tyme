@@ -1,0 +1,171 @@
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+
+use eframe::egui::{self, FontId, Label, Margin, RichText, Sense};
+
+use crate::background::in_background;
+use crate::changes::{self, Change, Diff, Source, Status};
+use crate::layout::TabId;
+use crate::render::theme::{
+    ACCENT, CLAUDE, ERROR, FOLDER, ROW_MARGIN, STATUS_COLOR, TEXT, WARNING, row as list_row,
+};
+
+/// A diff ready to open in the tab that asked for it.
+pub struct Opened {
+    pub tab: TabId,
+    pub path: PathBuf,
+    pub label: String,
+    pub diff: Diff,
+}
+
+/// The changed files for the active tab, read from git off the UI thread.
+#[derive(Default)]
+pub struct ChangesPanel {
+    pub open: bool,
+    changes: Vec<Change>,
+    /// Where the list came from, so a chosen file's diff is read the same way.
+    source: Option<Source>,
+    /// Set when the list may be stale; it is read again the next time the panel is open.
+    due: bool,
+    /// The tab the list belongs to, so switching tabs reads it again.
+    listed_for: Option<TabId>,
+    listing: Option<(TabId, Source, Receiver<Vec<Change>>)>,
+    diffing: Vec<(TabId, Change, Receiver<Diff>)>,
+}
+
+impl ChangesPanel {
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+        self.due = true;
+    }
+
+    pub fn mark_due(&mut self) {
+        self.due = true;
+    }
+
+    /// Reads the list again when it is stale, along with the diff the tab is showing, and returns a diff that is ready to open.
+    pub fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        tab: TabId,
+        source: impl FnOnce() -> Source,
+        shown_diff: Option<PathBuf>,
+    ) -> Option<Opened> {
+        if self.open && (self.due || self.listed_for != Some(tab)) && self.listing.is_none() {
+            self.due = false;
+            self.listed_for = Some(tab);
+            let source = source();
+            let reading = source.clone();
+            let repaint = ctx.clone();
+            let receiver = in_background(move || {
+                let found = changes::list(&reading);
+                repaint.request_repaint();
+                found
+            });
+            self.listing = Some((tab, source, receiver));
+        }
+        if let Some((_, _, receiver)) = &self.listing
+            && let Ok(found) = receiver.try_recv()
+            && let Some((listed, source, _)) = self.listing.take()
+            && listed == tab
+        {
+            self.changes = found;
+            self.source = Some(source);
+            if let Some(change) = shown_diff
+                .and_then(|path| self.changes.iter().find(|change| change.path == path))
+                .cloned()
+            {
+                self.request_diff(ctx, tab, change);
+            }
+        }
+        self.take_diff()
+    }
+
+    pub fn choose(&mut self, ctx: &egui::Context, tab: TabId, index: usize) {
+        if let Some(change) = self.changes.get(index).cloned() {
+            self.request_diff(ctx, tab, change);
+        }
+    }
+
+    fn request_diff(&mut self, ctx: &egui::Context, tab: TabId, change: Change) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        let wanted = change.clone();
+        let repaint = ctx.clone();
+        let receiver = in_background(move || {
+            let diff = changes::diff(&source, &wanted);
+            repaint.request_repaint();
+            diff
+        });
+        self.diffing.push((tab, change, receiver));
+    }
+
+    fn take_diff(&mut self) -> Option<Opened> {
+        for index in 0..self.diffing.len() {
+            if let Ok(diff) = self.diffing[index].2.try_recv() {
+                let (tab, change, _) = self.diffing.remove(index);
+                return Some(Opened {
+                    tab,
+                    path: change.path,
+                    label: change.label,
+                    diff,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn show(&self, ui: &mut egui::Ui, font: FontId) -> Option<usize> {
+        show(ui, &self.changes, font)
+    }
+}
+
+fn show(ui: &mut egui::Ui, changes: &[Change], font: FontId) -> Option<usize> {
+    if changes.is_empty() {
+        ui.label(RichText::new("No changes").font(font).color(STATUS_COLOR));
+        return None;
+    }
+    let mut clicked = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (index, change) in changes.iter().enumerate() {
+                let margin = Margin::symmetric(6, ROW_MARGIN);
+                let response = list_row(
+                    ui,
+                    egui::Color32::TRANSPARENT,
+                    6,
+                    margin,
+                    Sense::click(),
+                    |ui| {
+                        ui.horizontal_top(|ui| {
+                            let (letter, color) = status_mark(change.status);
+                            ui.label(RichText::new(letter).font(font.clone()).color(color));
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&change.label).font(font.clone()).color(TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    },
+                );
+                if response.clicked() {
+                    clicked = Some(index);
+                }
+            }
+        });
+    clicked
+}
+
+fn status_mark(status: Status) -> (&'static str, egui::Color32) {
+    match status {
+        Status::Modified => ("M", WARNING),
+        Status::Added => ("A", ACCENT),
+        Status::Deleted => ("D", ERROR),
+        Status::Renamed => ("R", FOLDER),
+        Status::Untracked => ("U", CLAUDE),
+    }
+}

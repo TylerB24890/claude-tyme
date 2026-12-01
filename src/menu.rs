@@ -16,6 +16,7 @@ pub struct AppMenu {
 
 struct MenuIds {
     toggle_tree: MenuId,
+    toggle_changes: MenuId,
     toggle_servers: MenuId,
     quit: MenuId,
 }
@@ -24,6 +25,8 @@ impl MenuIds {
     fn shortcut(&self, id: &MenuId) -> Option<Shortcut> {
         if *id == self.toggle_tree {
             Some(Shortcut::ToggleTree)
+        } else if *id == self.toggle_changes {
+            Some(Shortcut::ToggleChanges)
         } else if *id == self.toggle_servers {
             Some(Shortcut::ToggleServers)
         } else if *id == self.quit {
@@ -40,6 +43,14 @@ impl AppMenu {
             "Toggle File Explorer",
             true,
             Some(Accelerator::new(Modifiers::META, Code::KeyE)),
+        );
+        let toggle_changes = MenuItem::new(
+            "Toggle Changed Files",
+            true,
+            Some(Accelerator::new(
+                Modifiers::META | Modifiers::SHIFT,
+                Code::KeyE,
+            )),
         );
         let toggle_servers = MenuItem::new("Language Servers", true, None);
         let quit = MenuItem::new(
@@ -62,7 +73,11 @@ impl AppMenu {
                 &quit,
             ],
         )?;
-        let view_menu = Submenu::with_items("View", true, &[&toggle_tree, &toggle_servers])?;
+        let view_menu = Submenu::with_items(
+            "View",
+            true,
+            &[&toggle_tree, &toggle_changes, &toggle_servers],
+        )?;
         let menu = Menu::with_items(&[&app_menu, &view_menu])?;
         menu.init_for_nsapp();
 
@@ -76,6 +91,7 @@ impl AppMenu {
             _menu: menu,
             ids: MenuIds {
                 toggle_tree: toggle_tree.id().clone(),
+                toggle_changes: toggle_changes.id().clone(),
                 toggle_servers: toggle_servers.id().clone(),
                 quit: quit.id().clone(),
             },
@@ -99,6 +115,7 @@ mod tests {
     fn menu_clicks_map_to_their_shortcuts() {
         let ids = MenuIds {
             toggle_tree: MenuId::new("tree"),
+            toggle_changes: MenuId::new("changes"),
             toggle_servers: MenuId::new("servers"),
             quit: MenuId::new("quit"),
         };
@@ -109,6 +126,10 @@ mod tests {
         assert_eq!(
             ids.shortcut(&MenuId::new("tree")),
             Some(Shortcut::ToggleTree)
+        );
+        assert_eq!(
+            ids.shortcut(&MenuId::new("changes")),
+            Some(Shortcut::ToggleChanges)
         );
         assert_eq!(ids.shortcut(&MenuId::new("quit")), Some(Shortcut::Quit));
         assert_eq!(ids.shortcut(&MenuId::new("about")), None);

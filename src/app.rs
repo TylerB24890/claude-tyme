@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::changes::Source;
 use crate::editor::open_file::open_error_text;
 use crate::editor::tree::FileTree;
 use crate::input::completion;
@@ -12,6 +13,7 @@ use crate::input::routing::{Shortcut, shortcut};
 use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
+use crate::render::changes_panel::ChangesPanel;
 use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
@@ -57,6 +59,7 @@ pub struct App {
     picker: Picker,
     show_tree: bool,
     trees: HashMap<PathBuf, FileTree>,
+    changes: ChangesPanel,
     languages: LanguageServers,
     server_panel: ServerPanel,
     /// The message and when it appeared.
@@ -102,6 +105,7 @@ impl App {
             picker: Picker::default(),
             show_tree: false,
             trees: HashMap::new(),
+            changes: ChangesPanel::default(),
             languages,
             server_panel: ServerPanel::default(),
             open_error: None,
@@ -159,7 +163,11 @@ impl App {
                         if let Some(tree) = self.trees.get_mut(&tab.project_root()) {
                             tree.reload();
                         }
+                        if *id == self.active {
+                            self.changes.mark_due();
+                        }
                     }
+                    TabEvent::ToolDone if *id == self.active => self.changes.mark_due(),
                     TabEvent::Attention if !ctx.input(|i| i.focused) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                             egui::UserAttentionType::Informational,
@@ -228,6 +236,7 @@ impl App {
             Shortcut::Save => {
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
                     tab.save_shown(ctx);
+                    self.changes.mark_due();
                 }
             }
             Shortcut::OpenPicker => {
@@ -238,6 +247,7 @@ impl App {
                 }
             }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
+            Shortcut::ToggleChanges => self.changes.toggle(),
             Shortcut::ToggleServers => self.server_panel.open = !self.server_panel.open,
             Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -442,6 +452,52 @@ impl App {
         }
     }
 
+    /// Keeps the changed files list current for the active tab and draws it on the right when open.
+    fn show_changes(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, font: egui::FontId) {
+        let Some(tab) = self.tabs.get(&self.active) else {
+            return;
+        };
+        let files = tab.files();
+        let shown_diff = files
+            .files
+            .get(files.shown)
+            .filter(|file| file.diff.is_some())
+            .map(|file| file.path.clone());
+        let source = || {
+            if tab.in_repo() {
+                Source::Git {
+                    root: tab.project_root(),
+                }
+            } else {
+                Source::Session {
+                    session_dir: tab.session_dir().to_path_buf(),
+                    root: tab.project_root(),
+                    home: self.home.clone(),
+                }
+            }
+        };
+        let opened = self.changes.refresh(ctx, self.active, source, shown_diff);
+        if let Some(opened) = opened
+            && let Some(tab) = self.tabs.get_mut(&opened.tab)
+        {
+            tab.files_mut()
+                .open_diff(opened.path, opened.label, opened.diff);
+        }
+        if !self.changes.open {
+            return;
+        }
+        let chosen = egui::Panel::right("changes")
+            .resizable(true)
+            .default_size(SIDEBAR_WIDTH)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
+            .show(ui, |ui| self.changes.show(ui, font))
+            .inner;
+        if let Some(index) = chosen {
+            self.changes.choose(ctx, self.active, index);
+        }
+    }
+
     /// Draws the project's file tree beside the terminal. Returns a file to open and whether as a preview.
     fn show_tree(&mut self, ui: &mut egui::Ui, font: egui::FontId) -> Option<(PathBuf, bool)> {
         let tab = self.tabs.get(&self.active)?;
@@ -575,6 +631,7 @@ impl eframe::App for App {
                     &mut self.renaming,
                     Panels {
                         tree: self.show_tree,
+                        changes: self.changes.open,
                         picker: self.picker.is_open(),
                     },
                 )
@@ -592,6 +649,7 @@ impl eframe::App for App {
         if let Some((path, preview)) = tree_open {
             self.open_path(path, preview);
         }
+        self.show_changes(&ctx, ui, fonts.regular.clone());
 
         if let Some((_, at)) = &self.open_error {
             let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());
