@@ -130,8 +130,28 @@ impl ChangesPanel {
         None
     }
 
-    pub fn show(&self, ui: &mut egui::Ui, font: FontId) -> Option<usize> {
-        show(ui, &self.changes, font)
+    /// Draws the list, under the Uncommitted / Branch switch when `branch` is Some (inside a repository). Returns a clicked row and a newly chosen mode.
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        font: FontId,
+        branch: Option<bool>,
+    ) -> (Option<usize>, Option<bool>) {
+        let mut chosen = None;
+        if let Some(mut branch) = branch {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut branch, false, "Uncommitted")
+                    .on_hover_text("Changes since the last commit");
+                ui.selectable_value(&mut branch, true, "Branch")
+                    .on_hover_text("Everything since this branch split from the main branch");
+            });
+            ui.add_space(6.0);
+            chosen = Some(branch);
+        }
+        (
+            show(ui, &self.changes, font),
+            chosen.filter(|mode| Some(*mode) != branch),
+        )
     }
 }
 
@@ -193,6 +213,7 @@ mod tests {
     fn git_source() -> Source {
         Source::Git {
             root: std::env::temp_dir(),
+            branch: false,
         }
     }
 

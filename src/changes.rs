@@ -21,9 +21,8 @@ pub struct Change {
 
 #[derive(Clone)]
 pub enum Source {
-    Git {
-        root: PathBuf,
-    },
+    /// Changes in a repository: since HEAD, or with `branch` set, since the branch split from the main branch.
+    Git { root: PathBuf, branch: bool },
     Session {
         session_dir: PathBuf,
         root: PathBuf,
@@ -61,12 +60,27 @@ pub struct Diff {
 
 pub fn list(source: &Source) -> Vec<Change> {
     let mut changes = match source {
-        Source::Git { root } => git(
-            root,
-            &["status", "--porcelain", "-z", "--untracked-files=all"],
-        )
-        .map(|out| parse_status(&out, root))
-        .unwrap_or_default(),
+        Source::Git { root, branch } => {
+            let status = git(
+                root,
+                &["status", "--porcelain", "-z", "--untracked-files=all"],
+            )
+            .map(|out| parse_status(&out, root))
+            .unwrap_or_default();
+            match branch_base(root).filter(|_| *branch) {
+                Some(base) => {
+                    let committed = git(
+                        root,
+                        &["diff", "--name-status", "-z", "--no-renames", &base],
+                    )
+                    .map(|out| parse_name_status(&out, root))
+                    .unwrap_or_default();
+                    let untracked = status.into_iter().filter(|c| c.status == Status::Untracked);
+                    committed.into_iter().chain(untracked).collect()
+                }
+                None => status,
+            }
+        }
         Source::Session {
             session_dir,
             root,
@@ -81,24 +95,24 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
     let empty = Path::new("/dev/null");
     let path = change.path.as_path();
     let output = match source {
-        Source::Git { root } => {
-            let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some();
-            if change.status == Status::Untracked || !has_head {
-                git_diff(root, &[], &[empty, path])
-            } else {
-                let mut args = vec![
-                    "--literal-pathspecs",
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "HEAD",
-                    "--",
-                ];
+        Source::Git { root, branch } => match against(root, *branch) {
+            Some(base) if change.status != Status::Untracked => {
                 let path = path.to_string_lossy();
-                args.push(&path);
-                git(root, &args)
+                git(
+                    root,
+                    &[
+                        "--literal-pathspecs",
+                        "diff",
+                        "--no-color",
+                        "--no-ext-diff",
+                        &base,
+                        "--",
+                        &path,
+                    ],
+                )
             }
-        }
+            _ => git_diff(root, &[], &[empty, path]),
+        },
         Source::Session { session_dir, .. } => {
             let (before, after) = session_pair(session_dir, change);
             git_diff(session_dir, &[], &[&before, &after])
@@ -110,13 +124,9 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
 /// Untracked files aren't in git's numbers, so their lines are counted from disk.
 pub fn totals(source: &Source, changes: &[Change]) -> Totals {
     match source {
-        Source::Git { root } => {
-            let against = if git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some() {
-                "HEAD"
-            } else {
-                "--cached"
-            };
-            let numstat = git(root, &["diff", "--numstat", "--no-ext-diff", against]);
+        Source::Git { root, branch } => {
+            let base = against(root, *branch).unwrap_or_else(|| "--cached".to_owned());
+            let numstat = git(root, &["diff", "--numstat", "--no-ext-diff", &base]);
             let mut sum = parse_numstat(&String::from_utf8_lossy(&numstat.unwrap_or_default()));
             for change in changes.iter().filter(|c| c.status == Status::Untracked) {
                 if let Ok(bytes) = fs::read(&change.path)
@@ -142,6 +152,61 @@ pub fn totals(source: &Source, changes: &[Change]) -> Totals {
             sum
         }
     }
+}
+
+/// What changes are measured from: the branch's split from the main branch when asked for and found, else HEAD, or None in a repository with no commits.
+fn against(root: &Path, branch: bool) -> Option<String> {
+    branch
+        .then(|| branch_base(root))
+        .flatten()
+        .or_else(|| git(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|_| "HEAD".to_owned()))
+}
+
+/// The commit where HEAD's branch split from the main branch: the remote's default branch, else a local main, master or trunk.
+fn branch_base(root: &Path) -> Option<String> {
+    let text = |out: Vec<u8>| String::from_utf8_lossy(&out).trim().to_owned();
+    let main = git(
+        root,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .map(text)
+    .or_else(|| {
+        ["main", "master", "trunk"]
+            .into_iter()
+            .find(|name| {
+                git(
+                    root,
+                    &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
+                )
+                .is_some()
+            })
+            .map(str::to_owned)
+    })?;
+    git(root, &["merge-base", "HEAD", &main])
+        .map(text)
+        .filter(|base| !base.is_empty())
+}
+
+/// Entries from `git diff --name-status -z`: a status letter, then the path.
+fn parse_name_status(output: &[u8], root: &Path) -> Vec<Change> {
+    let fields: Vec<&[u8]> = output.split(|byte| *byte == 0).collect();
+    let (pairs, _) = fields.as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|[code, path]| {
+            let label = String::from_utf8_lossy(path).into_owned();
+            let status = match code.first() {
+                Some(b'A') => Status::Added,
+                Some(b'D') => Status::Deleted,
+                _ => Status::Modified,
+            };
+            Change {
+                path: root.join(&label),
+                label,
+                status,
+            }
+        })
+        .collect()
 }
 
 pub fn parse_numstat(numstat: &str) -> Totals {
@@ -436,6 +501,7 @@ mod tests {
         fs::write(root.join("new.txt"), "a\nb\nc\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
+            branch: false,
         };
         let changes = list(&source);
         assert_eq!(
@@ -458,6 +524,7 @@ mod tests {
         fs::write(root.join("new.txt"), "a\nb\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
+            branch: false,
         };
         let changes = list(&source);
         assert_eq!(
@@ -507,6 +574,7 @@ mod tests {
         fs::write(root.join("i.tsx"), "B\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
+            branch: false,
         };
         let change = list(&source)
             .into_iter()
@@ -526,11 +594,65 @@ mod tests {
         fs::write(root.join("a.txt"), "b\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
+            branch: false,
         };
         let changes = list(&source);
         assert_eq!(
             kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
+        );
+    }
+
+    #[test]
+    fn branch_mode_lists_everything_since_the_branch_left_main() {
+        let root = fixture();
+        git(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        git(&root, &["checkout", "-q", "-b", "feature"]);
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        fs::write(root.join("b.txt"), "new\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "work"]);
+        fs::write(root.join("c.txt"), "loose\n").unwrap();
+        let branch = Source::Git {
+            root: root.to_path_buf(),
+            branch: true,
+        };
+        let labels = |source: &Source| -> Vec<(String, Status)> {
+            list(source)
+                .into_iter()
+                .map(|change| (change.label, change.status))
+                .collect()
+        };
+        assert_eq!(
+            labels(&branch),
+            [
+                ("a.txt".to_owned(), Status::Modified),
+                ("b.txt".to_owned(), Status::Added),
+                ("c.txt".to_owned(), Status::Untracked),
+            ]
+        );
+        let uncommitted = Source::Git {
+            root: root.to_path_buf(),
+            branch: false,
+        };
+        assert_eq!(
+            labels(&uncommitted),
+            [("c.txt".to_owned(), Status::Untracked)]
+        );
+        let changes = list(&branch);
+        assert_eq!(
+            kinds(&diff(&branch, &changes[0])),
+            vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
+        );
+        assert_eq!(
+            totals(&branch, &changes),
+            Totals {
+                added: 3,
+                removed: 1
+            }
         );
     }
 
@@ -542,6 +664,7 @@ mod tests {
         git(&root, &["add", "."]);
         let source = Source::Git {
             root: root.to_path_buf(),
+            branch: false,
         };
         let changes = list(&source);
         assert_eq!(changes.len(), 1);

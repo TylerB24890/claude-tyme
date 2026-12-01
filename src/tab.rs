@@ -65,6 +65,8 @@ pub struct Tab {
     activity: Activity,
     /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
     note: Option<String>,
+    /// Whether the changes panel shows everything since the branch split from the main branch, rather than uncommitted changes.
+    pub branch_changes: bool,
     shell_history: History,
     claude_history: History,
     claude_history_file: PathBuf,
@@ -114,6 +116,7 @@ impl Tab {
             mode: Mode::Starting,
             activity: Activity::Idle,
             note: None,
+            branch_changes: false,
             shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),

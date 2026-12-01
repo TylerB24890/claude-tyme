@@ -496,6 +496,7 @@ impl App {
             if tab.in_repo() {
                 Source::Git {
                     root: tab.project_root(),
+                    branch: tab.branch_changes,
                 }
             } else {
                 Source::Session {
@@ -515,15 +516,26 @@ impl App {
         if !self.changes.open {
             return;
         }
-        let chosen = egui::Panel::right("changes")
+        let branch = self
+            .tabs
+            .get(&self.active)
+            .filter(|tab| tab.in_repo())
+            .map(|tab| tab.branch_changes);
+        let (chosen, mode) = egui::Panel::right("changes")
             .resizable(true)
             .default_size(SIDE_PANEL_WIDTH)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
-            .show(ui, |ui| self.changes.show(ui, font))
+            .show(ui, |ui| self.changes.show(ui, font, branch))
             .inner;
         if let Some(index) = chosen {
             self.changes.choose(ctx, self.active, index);
+        }
+        if let Some(mode) = mode
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            tab.branch_changes = mode;
+            self.changes.mark_due();
         }
     }
 
