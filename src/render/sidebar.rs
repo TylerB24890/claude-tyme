@@ -505,7 +505,6 @@ fn group_frame<R>(
 }
 
 fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
-    ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
         ui.label(RichText::new("Claude Tyme").size(16.0).color(TEXT));

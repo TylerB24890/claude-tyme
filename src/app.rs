@@ -33,8 +33,16 @@ const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 250.0;
-/// Tall enough to hold the window buttons macOS draws over the content.
-const TITLEBAR_HEIGHT: f32 = 32.0;
+const SIDE_PANEL_WIDTH: f32 = 320.0;
+/// The padding inside the tab sidebar and the panels beside it; the title bar above already provides the top gap.
+const PANEL_MARGIN: egui::Margin = egui::Margin {
+    left: 14,
+    right: 14,
+    top: 0,
+    bottom: INSET,
+};
+/// Tall enough to hold the window buttons macOS draws over the content, plus the gap above the panels.
+const TITLEBAR_HEIGHT: f32 = 40.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
@@ -503,9 +511,9 @@ impl App {
         }
         let chosen = egui::Panel::right("changes")
             .resizable(true)
-            .default_size(SIDEBAR_WIDTH)
+            .default_size(SIDE_PANEL_WIDTH)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| self.changes.show(ui, font))
             .inner;
         if let Some(index) = chosen {
@@ -549,9 +557,9 @@ impl App {
         let scroll_to = tree.take_reveal_row();
         let panel = egui::Panel::left("file-tree")
             .resizable(true)
-            .default_size(SIDEBAR_WIDTH)
+            .default_size(SIDE_PANEL_WIDTH)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(INSET))
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
                 file_tree::show(ui, tree, shown, &unsaved, scroll_to, font)
             });
@@ -655,11 +663,7 @@ impl eframe::App for App {
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(WINDOW)
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
-            )
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
                 sidebar::show(
                     ui,
@@ -703,7 +707,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
                 left: 0,
                 right: INSET,
-                top: INSET,
+                top: 0,
                 bottom: INSET,
             }))
             .show(ui, |ui| {
