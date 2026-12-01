@@ -19,3 +19,4 @@ pub mod tab;
 pub mod terminal;
 #[cfg(test)]
 mod test_support;
+pub mod window_buttons;

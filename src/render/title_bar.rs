@@ -8,8 +8,6 @@ use crate::render::theme::{ACCENT, ERROR, SELECTED, STATUS_COLOR, TEXT};
 
 /// Room for the window buttons macOS draws at the left of the bar, plus a gap.
 const WINDOW_BUTTONS: f32 = 92.0;
-/// Where macOS centres its window buttons, which it places on its own whatever the bar's height.
-const WINDOW_BUTTONS_CENTER: f32 = 15.0;
 const EDGE: f32 = 14.0;
 const GAP: f32 = 6.0;
 
@@ -22,7 +20,7 @@ pub struct Panels {
 /// The new tab and explorer buttons on the left, the changed files button with its line counts on the right.
 pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> Option<Shortcut> {
     let bar = ui.max_rect();
-    let center = bar.top() + WINDOW_BUTTONS_CENTER;
+    let center = bar.center().y;
     let top = center - HEADER_BUTTON / 2.0;
     let bottom = center + HEADER_BUTTON / 2.0;
     let mut chosen = None;

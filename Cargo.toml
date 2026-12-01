@@ -28,6 +28,11 @@ tree-sitter-bash = "0.25.1"
 tree-sitter-rust = "0.24.2"
 tree-sitter-vue-next = "0.1.0"
 regex = "1"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow", "NSView", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "objc2-core-foundation"] }
+raw-window-handle = "0.6"
 
 [profile.dev.package."*"]
 opt-level = 3

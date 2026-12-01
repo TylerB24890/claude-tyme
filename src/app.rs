@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::changes::Source;
 use crate::editor::open_file::open_error_text;
@@ -26,6 +27,7 @@ use crate::selection::Selection;
 use crate::session::{Entry, Session, adopt_old_support_dir, support_dir};
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
+use crate::window_buttons;
 
 pub const APP_NAME: &str = "Claude Tyme";
 
@@ -124,6 +126,11 @@ impl App {
             reveal: None,
         };
         app.restore(&cc.egui_ctx, &session);
+        if let Ok(handle) = cc.window_handle()
+            && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+        {
+            window_buttons::center_in_title_bar(appkit.ns_view, f64::from(TITLEBAR_HEIGHT));
+        }
         if app.tabs.is_empty() {
             return Err(std::io::Error::other("no shell could be started"));
         }
