@@ -8,13 +8,12 @@ use crate::changes::Source;
 use crate::editor::open_file::open_error_text;
 use crate::editor::tree::FileTree;
 use crate::input::completion;
-use crate::input::picker::Picker;
 use crate::input::routing::{Shortcut, shortcut};
 use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
 use crate::render::changes_panel::ChangesPanel;
-use crate::render::command_palette::CommandPalette;
+use crate::render::command_palette::{Chosen, CommandPalette};
 use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
@@ -68,7 +67,6 @@ pub struct App {
     quitting: bool,
     selection: Selection,
     renaming: Option<Rename>,
-    picker: Picker,
     show_tree: bool,
     trees: HashMap<PathBuf, FileTree>,
     changes: ChangesPanel,
@@ -115,7 +113,6 @@ impl App {
             quitting: false,
             selection: Selection::default(),
             renaming: None,
-            picker: Picker::default(),
             show_tree: false,
             trees: HashMap::new(),
             changes: ChangesPanel::default(),
@@ -253,16 +250,15 @@ impl App {
                     self.changes.mark_due();
                 }
             }
-            Shortcut::OpenPicker => {
-                if self.picker.is_open() {
-                    self.picker.close();
-                } else if let Some(tab) = self.tabs.get(&self.active) {
-                    self.picker.open(tab.list_files().1, tab.in_repo());
-                }
-            }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             Shortcut::ToggleChanges => self.changes.toggle(),
-            Shortcut::OpenPalette => self.commands.open(),
+            Shortcut::OpenPalette => {
+                if self.commands.is_open() {
+                    self.commands.close();
+                } else if let Some(tab) = self.tabs.get(&self.active) {
+                    self.commands.open(tab.list_files().1, tab.in_repo());
+                }
+            }
             Shortcut::Find
             | Shortcut::GoToDefinition
             | Shortcut::RenameSymbol
@@ -282,7 +278,7 @@ impl App {
             action,
             SidebarAction::Activate(_) | SidebarAction::ShowFile(..)
         ) {
-            self.picker.close();
+            self.commands.close();
         }
         match action {
             SidebarAction::Activate(id) => self.activate(id),
@@ -576,7 +572,7 @@ impl App {
                 None
             }
             TreeAction::Open(path, preview) => {
-                self.picker.close();
+                self.commands.close();
                 Some((tree.root.join(path), preview))
             }
             TreeAction::None => None,
@@ -620,7 +616,7 @@ impl eframe::App for App {
         }
         if let Some(closing) = self.closing {
             self.confirm_close(&ctx, closing);
-        } else if self.renaming.is_none() && !self.picker.is_open() && !self.commands.is_open() {
+        } else if self.renaming.is_none() && !self.commands.is_open() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
@@ -637,7 +633,7 @@ impl eframe::App for App {
             .tabs
             .get(&self.active)
             .is_some_and(Tab::has_editable_file);
-        let chosen_action = egui::Panel::top("titlebar")
+        let chosen = egui::Panel::top("titlebar")
             .resizable(false)
             .exact_size(TITLEBAR_HEIGHT)
             .show_separator_line(false)
@@ -658,14 +654,21 @@ impl eframe::App for App {
                 let button = title_bar::show(ui, open, self.changes.totals(), &fonts.regular);
                 self.commands
                     .show(ui, fonts.regular.clone(), has_file)
-                    .or(button)
+                    .or(button.map(Chosen::Action))
             })
             .inner;
-        if let Some(action) = chosen_action {
-            self.apply_shortcut(&ctx, action);
+        match chosen {
+            Some(Chosen::Open) => self.apply_shortcut(&ctx, Shortcut::OpenPalette),
+            Some(Chosen::Action(action)) => self.apply_shortcut(&ctx, action),
+            Some(Chosen::File(path)) => {
+                if let Some(full) = self.open_path(self.active_dir().join(path), true) {
+                    self.show_tree = true;
+                    self.reveal = Some(full);
+                }
+            }
+            None => {}
         }
         let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
-        let mut chosen = None;
         let actions = egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(SIDEBAR_WIDTH)
@@ -744,11 +747,7 @@ impl eframe::App for App {
                 let mut close_shown = None;
                 let mut goto = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
-                    if pressed_in(panel)
-                        || self.renaming.is_some()
-                        || self.picker.is_open()
-                        || self.commands.is_open()
-                    {
+                    if pressed_in(panel) || self.renaming.is_some() || self.commands.is_open() {
                         tab.set_pane_focused(false);
                     }
                     if !tab.files().files.is_empty() {
@@ -811,7 +810,6 @@ impl eframe::App for App {
                     .frame(egui::Frame::NONE.inner_margin(GRID_MARGIN))
                     .show(ui, |ui| {
                         let rect = ui.available_rect_before_wrap();
-                        chosen = self.picker.show(ui, rect, fonts.regular.clone());
                         self.size = grid_size(rect, &fonts);
                         if let Some(tab) = self.tabs.get_mut(&self.active) {
                             tab.fit(self.size);
@@ -819,11 +817,5 @@ impl eframe::App for App {
                         }
                     });
             });
-        if let Some(path) = chosen
-            && let Some(full) = self.open_path(self.active_dir().join(path), true)
-        {
-            self.show_tree = true;
-            self.reveal = Some(full);
-        }
     }
 }

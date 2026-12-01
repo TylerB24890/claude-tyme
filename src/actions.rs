@@ -32,7 +32,6 @@ const fn file_action(shortcut: Shortcut, label: &'static str, keys: &'static str
 pub const ACTIONS: &[Action] = &[
     action(Shortcut::NewTab, "New Tab", "⌘T"),
     action(Shortcut::CloseTab, "Close Tab", "⌘W"),
-    action(Shortcut::OpenPicker, "Search Files", "⌘P"),
     action(Shortcut::ToggleTree, "Toggle File Explorer", "⌘E"),
     action(Shortcut::ToggleChanges, "Toggle Changed Files", "⇧⌘E"),
     action(Shortcut::ToggleServers, "Language Servers", ""),

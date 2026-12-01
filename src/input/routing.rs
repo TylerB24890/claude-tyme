@@ -42,7 +42,6 @@ pub enum Route {
 pub enum Shortcut {
     NewTab,
     CloseTab,
-    OpenPicker,
     ToggleTree,
     ToggleChanges,
     ToggleServers,
@@ -173,7 +172,7 @@ pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
     match key {
         Key::T => Some(Shortcut::NewTab),
         Key::W => Some(Shortcut::CloseTab),
-        Key::P => Some(Shortcut::OpenPicker),
+        Key::P => Some(Shortcut::OpenPalette),
         Key::S => Some(Shortcut::Save),
         Key::K => Some(Shortcut::OpenPalette),
         _ => digits
@@ -343,7 +342,7 @@ mod tests {
         assert_eq!(shortcut(Key::W, CMD), Some(Shortcut::CloseTab));
         assert_eq!(shortcut(Key::Num1, CMD), Some(Shortcut::SwitchTo(1)));
         assert_eq!(shortcut(Key::Num9, CMD), Some(Shortcut::SwitchTo(9)));
-        assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPicker));
+        assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPalette));
         assert_eq!(shortcut(Key::S, CMD), Some(Shortcut::Save));
         assert_eq!(shortcut(Key::K, CMD), Some(Shortcut::OpenPalette));
         assert_eq!(shortcut(Key::T, NONE), None);

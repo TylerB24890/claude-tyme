@@ -1,10 +1,14 @@
 use std::ops::Range;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, FontId, Key, Label, Layout, Modifiers, RichText, Sense};
 
 use crate::actions::{Action, matching};
+use crate::input::completion::{Entry, Match, rank};
+use crate::input::completion_list::{LOADING_REPAINT, rows as file_rows};
 use crate::input::routing::Shortcut;
+use crate::project_files::WALK_LIMIT;
 use crate::render::theme::{
     ACCENT, BORDER, CARD, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, card_frame, row as list_row,
 };
@@ -12,67 +16,62 @@ use crate::render::theme::{
 const FIELD_WIDTH: f32 = 480.0;
 const FIELD_HEIGHT: f32 = 22.0;
 const LIST_GAP: f32 = 4.0;
+const HINT: &str = "Search actions and files";
 
-/// The search field in the title bar that finds and runs app actions.
+pub enum Chosen {
+    /// The closed field was clicked; the app opens the palette with the tab's files.
+    Open,
+    Action(Shortcut),
+    /// A file path relative to the tab's cwd.
+    File(String),
+}
+
+/// The search field in the title bar that finds app actions and project files.
 #[derive(Default)]
 pub struct CommandPalette {
     open: bool,
     query: String,
     selected: usize,
+    entries: Vec<Entry>,
+    loading: Option<Receiver<Vec<Entry>>>,
+    in_repo: bool,
+    capped: bool,
 }
 
 impl CommandPalette {
-    pub fn open(&mut self) {
+    pub fn open(&mut self, files: Receiver<Vec<Entry>>, in_repo: bool) {
         *self = CommandPalette {
             open: true,
+            in_repo,
+            loading: Some(files),
             ..CommandPalette::default()
         };
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
     }
 
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// Draws the field centred in the title bar and, while open, the actions below it. Returns the action to run.
-    pub fn show(&mut self, ui: &mut egui::Ui, font: FontId, has_file: bool) -> Option<Shortcut> {
+    /// Draws the field centred in the title bar and, while open, the matching actions and files below it.
+    pub fn show(&mut self, ui: &mut egui::Ui, font: FontId, has_file: bool) -> Option<Chosen> {
         let bar = ui.max_rect();
         let width = FIELD_WIDTH.min(bar.width() * 0.4);
         let field = egui::Rect::from_center_size(bar.center(), egui::vec2(width, FIELD_HEIGHT));
         if !self.open {
-            let response = ui.interact(field, ui.scope_id().with("palette-field"), Sense::click());
-            let fill = if response.hovered() { SELECTED } else { CARD };
-            ui.painter().rect(
-                field,
-                6.0,
-                fill,
-                egui::Stroke::new(1.0, BORDER),
-                egui::StrokeKind::Inside,
-            );
-            let text = field.shrink2(egui::vec2(10.0, 0.0));
-            ui.painter().text(
-                text.left_center(),
-                egui::Align2::LEFT_CENTER,
-                "Search actions",
-                font.clone(),
-                STATUS_COLOR,
-            );
-            ui.painter().text(
-                text.right_center(),
-                egui::Align2::RIGHT_CENTER,
-                "⌘K",
-                font.clone(),
-                STATUS_COLOR,
-            );
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.open();
-            }
-            return None;
+            return closed_field(ui, field, &font).then_some(Chosen::Open);
         }
+        self.receive();
+        if self.loading.is_some() {
+            ui.ctx().request_repaint_after(LOADING_REPAINT);
+        }
+        let actions = matching(&self.query, has_file);
+        let files = file_matches(&self.entries, &self.query);
+        let total = actions.len() + files.len();
 
-        let found = matching(&self.query, has_file);
         let (up, down, enter, escape) = ui.ctx().input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -85,13 +84,13 @@ impl CommandPalette {
             self.open = false;
             return None;
         }
+        let before = self.selected;
         if down {
-            self.selected = (self.selected + 1).min(found.len().saturating_sub(1));
+            self.selected = (self.selected + 1).min(total.saturating_sub(1));
         }
         if up {
             self.selected = self.selected.saturating_sub(1);
         }
-        let mut chosen = enter.then_some(self.selected);
 
         let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(field));
         let input = egui::Frame::NONE
@@ -104,7 +103,7 @@ impl CommandPalette {
                     egui::TextEdit::singleline(&mut self.query)
                         .font(font.clone())
                         .frame(egui::Frame::NONE)
-                        .hint_text("Search actions")
+                        .hint_text(HINT)
                         .desired_width(f32::INFINITY),
                 )
             })
@@ -113,6 +112,7 @@ impl CommandPalette {
         if input.changed() {
             self.selected = 0;
         }
+        let scroll = self.selected != before || input.changed();
 
         let list = egui::Area::new(ui.scope_id().with("palette-list"))
             .order(egui::Order::Foreground)
@@ -122,7 +122,33 @@ impl CommandPalette {
                     .inner_margin(6)
                     .show(ui, |ui| {
                         ui.set_width(width - 12.0);
-                        rows(ui, &found, self.selected, &font)
+                        let mut clicked = action_rows(ui, &actions, self.selected, &font);
+                        if !files.is_empty() {
+                            if !actions.is_empty() {
+                                ui.separator();
+                            }
+                            let selected = self.selected.checked_sub(actions.len());
+                            let file = file_rows(
+                                ui,
+                                &self.entries,
+                                &files,
+                                selected.unwrap_or(usize::MAX),
+                                scroll && selected.is_some(),
+                                &font,
+                            );
+                            clicked = clicked.or(file.map(|index| actions.len() + index));
+                        }
+                        let note = if total == 0 {
+                            Some("No matches")
+                        } else if self.capped && !files.is_empty() {
+                            Some("Showing the first 10,000 files.")
+                        } else {
+                            None
+                        };
+                        if let Some(note) = note {
+                            ui.label(RichText::new(note).font(font.clone()).color(STATUS_COLOR));
+                        }
+                        clicked
                     })
                     .inner
             });
@@ -136,27 +162,91 @@ impl CommandPalette {
             self.open = false;
             return None;
         }
-        chosen = chosen.or(list.inner);
-        let action = found.get(chosen?).map(|(action, _)| action.shortcut)?;
+        let index = enter.then_some(self.selected).or(list.inner)?;
+        let picked = match actions.get(index) {
+            Some((action, _)) => Chosen::Action(action.shortcut),
+            None => {
+                let found = files.get(index - actions.len())?;
+                Chosen::File(self.entries[found.entry].path.clone())
+            }
+        };
         self.open = false;
-        Some(action)
+        Some(picked)
+    }
+
+    fn receive(&mut self) {
+        let Some(receiver) = &self.loading else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(entries) => {
+                self.capped = capped(&entries, self.in_repo);
+                self.entries = files_only(entries);
+                self.loading = None;
+            }
+            Err(TryRecvError::Disconnected) => self.loading = None,
+            Err(TryRecvError::Empty) => {}
+        }
     }
 }
 
-fn rows(
+/// Draws the closed field and returns whether it was clicked.
+fn closed_field(ui: &egui::Ui, field: egui::Rect, font: &FontId) -> bool {
+    let response = ui.interact(field, ui.scope_id().with("palette-field"), Sense::click());
+    let fill = if response.hovered() { SELECTED } else { CARD };
+    ui.painter().rect(
+        field,
+        6.0,
+        fill,
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let text = field.shrink2(egui::vec2(10.0, 0.0));
+    ui.painter().text(
+        text.left_center(),
+        egui::Align2::LEFT_CENTER,
+        HINT,
+        font.clone(),
+        STATUS_COLOR,
+    );
+    ui.painter().text(
+        text.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        "⌘K",
+        font.clone(),
+        STATUS_COLOR,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn files_only(entries: Vec<Entry>) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .filter(|e| !e.path.ends_with('/'))
+        .collect()
+}
+
+fn capped(entries: &[Entry], in_repo: bool) -> bool {
+    !in_repo && entries.iter().filter(|e| !e.path.ends_with('/')).count() == WALK_LIMIT
+}
+
+/// Files are only listed once something is typed, so the actions lead an empty search.
+fn file_matches(entries: &[Entry], query: &str) -> Vec<Match> {
+    if query.is_empty() {
+        Vec::new()
+    } else {
+        rank(entries, query)
+    }
+}
+
+fn action_rows(
     ui: &mut egui::Ui,
     found: &[(&Action, Range<usize>)],
     selected: usize,
     font: &FontId,
 ) -> Option<usize> {
-    if found.is_empty() {
-        ui.label(
-            RichText::new("No matching actions")
-                .font(font.clone())
-                .color(STATUS_COLOR),
-        );
-        return None;
-    }
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut clicked = None;
     for (index, (action, hit)) in found.iter().enumerate() {
@@ -197,4 +287,43 @@ fn highlighted(label: &str, hit: Range<usize>, font: &FontId) -> LayoutJob {
         }
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str) -> Entry {
+        Entry {
+            path: path.into(),
+            under_cwd: true,
+        }
+    }
+
+    #[test]
+    fn capped_only_outside_a_repo_at_the_walk_limit() {
+        let files: Vec<Entry> = (0..WALK_LIMIT).map(|i| entry(&format!("f{i}"))).collect();
+        let mut with_folder = files.clone();
+        with_folder.push(entry("d/"));
+        assert!(capped(&with_folder, false));
+        assert!(!capped(&with_folder, true));
+        assert!(!capped(&files[1..], false));
+    }
+
+    #[test]
+    fn files_only_drops_folders() {
+        let entries = ["docs/", "docs/a.md", "src/main.rs"].map(entry);
+        let kept: Vec<_> = files_only(entries.to_vec())
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(kept, ["docs/a.md", "src/main.rs"]);
+    }
+
+    #[test]
+    fn files_are_listed_only_once_something_is_typed() {
+        let entries = [entry("src/main.rs")];
+        assert!(file_matches(&entries, "").is_empty());
+        assert_eq!(file_matches(&entries, "main").len(), 1);
+    }
 }
