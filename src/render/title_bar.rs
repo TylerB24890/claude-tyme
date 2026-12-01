@@ -6,8 +6,10 @@ use crate::render::file_tree::paint_folder;
 use crate::render::sidebar::{HEADER_BUTTON, header_button, paint_changes, paint_plus};
 use crate::render::theme::{ACCENT, ERROR, SELECTED, STATUS_COLOR, TEXT};
 
-/// Room for the window buttons macOS draws at the left of the bar.
-const WINDOW_BUTTONS: f32 = 78.0;
+/// Room for the window buttons macOS draws at the left of the bar, plus a gap.
+const WINDOW_BUTTONS: f32 = 92.0;
+/// Where macOS centres its window buttons, which it places on its own whatever the bar's height.
+const WINDOW_BUTTONS_CENTER: f32 = 15.0;
 const EDGE: f32 = 14.0;
 const GAP: f32 = 6.0;
 
@@ -20,10 +22,13 @@ pub struct Panels {
 /// The new tab and explorer buttons on the left, the changed files button with its line counts on the right.
 pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> Option<Shortcut> {
     let bar = ui.max_rect();
+    let center = bar.top() + WINDOW_BUTTONS_CENTER;
+    let top = center - HEADER_BUTTON / 2.0;
+    let bottom = center + HEADER_BUTTON / 2.0;
     let mut chosen = None;
     let left = egui::Rect::from_min_max(
-        egui::pos2(bar.left() + WINDOW_BUTTONS, bar.top()),
-        egui::pos2(bar.center().x, bar.bottom()),
+        egui::pos2(bar.left() + WINDOW_BUTTONS, top),
+        egui::pos2(bar.center().x, bottom),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -39,8 +44,8 @@ pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> O
         },
     );
     let right = egui::Rect::from_min_max(
-        egui::pos2(bar.center().x, bar.top()),
-        egui::pos2(bar.right() - EDGE, bar.bottom()),
+        egui::pos2(bar.center().x, top),
+        egui::pos2(bar.right() - EDGE, bottom),
     );
     ui.scope_builder(
         UiBuilder::new()
