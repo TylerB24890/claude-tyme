@@ -10,6 +10,7 @@ use crate::editor::open_file::open_error_text;
 use crate::editor::tree::FileTree;
 use crate::input::completion;
 use crate::input::routing::{Shortcut, shortcut};
+use crate::keep_awake::KeepAwake;
 use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
@@ -73,6 +74,7 @@ pub struct App {
     trees: HashMap<PathBuf, FileTree>,
     changes: ChangesPanel,
     commands: CommandPalette,
+    keep_awake: KeepAwake,
     languages: LanguageServers,
     server_panel: ServerPanel,
     /// The message and when it appeared.
@@ -119,6 +121,7 @@ impl App {
             trees: HashMap::new(),
             changes: ChangesPanel::default(),
             commands: CommandPalette::default(),
+            keep_awake: KeepAwake::default(),
             languages,
             server_panel: ServerPanel::default(),
             open_error: None,
@@ -610,6 +613,7 @@ impl eframe::App for App {
             self.apply_shortcut(&ctx, found);
         }
         self.update_tabs(&ctx);
+        self.keep_awake.set(self.tabs.values().any(Tab::working));
         self.languages.begin(&ctx);
         for tab in self.tabs.values_mut() {
             tab.sync_languages(&ctx, &mut self.languages);

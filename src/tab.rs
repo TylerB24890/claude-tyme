@@ -488,6 +488,10 @@ impl Tab {
         }
     }
 
+    pub fn working(&self) -> bool {
+        self.activity == Activity::Working
+    }
+
     pub fn mark_seen(&mut self) {
         self.activity = self.activity.seen();
     }

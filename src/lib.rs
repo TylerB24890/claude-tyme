@@ -6,6 +6,7 @@ pub mod changes;
 pub mod editor;
 pub mod git;
 pub mod input;
+pub mod keep_awake;
 pub mod language_servers;
 pub mod layout;
 pub mod menu;
