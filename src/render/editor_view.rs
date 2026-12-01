@@ -7,6 +7,7 @@ use eframe::egui::{
     Stroke, StrokeKind, ViewportCommand,
 };
 
+use crate::changes::LineKind;
 use crate::editor::assist::matching_bracket;
 use crate::editor::command::{
     Command, Motion, at_column, line_column, line_len, selected_text, word_at,
@@ -712,13 +713,20 @@ fn paint(
             range.start.saturating_sub(start)..range.end.saturating_sub(start).min(len)
         };
 
-        if current == Some(line) {
+        let band_color = match diff_kind(file, line) {
+            Some(LineKind::Added) => Some(theme::DIFF_ADDED),
+            Some(LineKind::Removed) => Some(theme::DIFF_REMOVED),
+            Some(LineKind::Hunk) => Some(CURRENT_LINE),
+            Some(LineKind::Context) => None,
+            None => (current == Some(line)).then_some(CURRENT_LINE),
+        };
+        if let Some(color) = band_color {
             let height = galley.rows.len() as f32 * layout.row_height;
             let band = Rect::from_min_max(
                 egui::pos2(layout.gutter_right(), top),
                 egui::pos2(clip.right(), top + height),
             );
-            painter.rect_filled(band, 0, CURRENT_LINE);
+            painter.rect_filled(band, 0, color);
         }
         for selection in file.doc.selections() {
             let range = selection.range();
@@ -815,6 +823,15 @@ fn paint_gutter(
         None => STATUS_COLOR,
     };
     let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
+    if file.diff.is_some() {
+        let sign = match diff_kind(file, line) {
+            Some(LineKind::Added) => "+",
+            Some(LineKind::Removed) => "-",
+            _ => "",
+        };
+        painter.text(number, Align2::RIGHT_TOP, sign, layout.font.clone(), color);
+        return;
+    }
     painter.text(
         number,
         Align2::RIGHT_TOP,
@@ -848,6 +865,10 @@ fn paint_gutter(
                 }
             });
     }
+}
+
+fn diff_kind(file: &OpenFile, line: usize) -> Option<LineKind> {
+    file.diff.as_ref()?.get(line).copied()
 }
 
 /// Tells the input method where the cursor is, so its candidate window opens beside it.

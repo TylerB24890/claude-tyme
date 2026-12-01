@@ -36,14 +36,19 @@ pub fn show(
     font: FontId,
     focused: bool,
 ) -> PaneAction {
-    let id = egui::Id::unique(("file-pane", tab.0, &file.path));
+    let id = egui::Id::unique(("file-pane", tab.0, &file.path, file.diff.is_some()));
     let close = ui
         .horizontal(|ui| {
             let dot = if file.dirty() { " ●" } else { "" };
-            ui.label(format!("{}{dot}", file.label));
+            let changes = if file.diff.is_some() {
+                " (changes)"
+            } else {
+                ""
+            };
+            ui.label(format!("{}{changes}{dot}", file.label));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = ui.add(Button::new("×").frame(false)).clicked();
-                if is_markdown(&file.path) {
+                if is_markdown(&file.path) && file.diff.is_none() {
                     ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
                     ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
                 }
@@ -66,6 +71,7 @@ pub fn show(
                 });
             ui.interact(rect, id, Sense::focusable_noninteractive())
         }
+        ViewMode::Markdown if file.diff.is_some() => editor_view::show(ui, id, file, font, false),
         ViewMode::Markdown => {
             finding = find_bar(ui, id, file);
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {

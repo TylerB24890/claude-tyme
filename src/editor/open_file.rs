@@ -14,6 +14,7 @@ use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
 use super::wrap::Wrap;
+use crate::changes::{Diff, LineKind};
 use crate::language_servers::protocol::{Action, FileEdits, Location, TextEdit};
 use crate::language_servers::{Answer, Ask};
 
@@ -77,6 +78,8 @@ pub struct OpenFile {
     pub pending: Option<Backups>,
     /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
     pub preview: bool,
+    /// Set for a read-only view of a file's changes, one entry per line, which nothing saves or sends to a server.
+    pub diff: Option<Vec<LineKind>>,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
@@ -142,8 +145,45 @@ impl OpenFile {
             notice: Notice::None,
             pending: None,
             preview: false,
+            diff: None,
             modified,
         })
+    }
+
+    pub fn diff_view(path: PathBuf, label: String, diff: Diff) -> OpenFile {
+        OpenFile {
+            doc: Document::new(&diff.text),
+            syntax: Syntax::for_file(&path),
+            folds: Folds::default(),
+            wrap: Wrap::default(),
+            vertical: Vec::new(),
+            find: None,
+            reveal: false,
+            composing: String::new(),
+            ask: None,
+            answer: None,
+            triggers: None,
+            suggestions: None,
+            hover: None,
+            goto: None,
+            edits: None,
+            renaming: None,
+            actions: None,
+            diagnostics: Vec::new(),
+            lint_due: false,
+            linted: None,
+            edited: Instant::now(),
+            clean: 0,
+            path,
+            label,
+            base: diff.text,
+            mode: ViewMode::Markdown,
+            notice: Notice::None,
+            pending: None,
+            preview: true,
+            diff: Some(diff.kinds),
+            modified: None,
+        }
     }
 
     /// The whole text as one string, for saving and for the tools that read it that way.
@@ -400,11 +440,41 @@ pub struct OpenFiles {
 
 impl OpenFiles {
     pub fn position(&self, path: &Path) -> Option<usize> {
-        self.files.iter().position(|file| file.path == path)
+        self.files
+            .iter()
+            .position(|file| file.path == path && file.diff.is_none())
+    }
+
+    pub fn diff_position(&self, path: &Path) -> Option<usize> {
+        self.files
+            .iter()
+            .position(|file| file.path == path && file.diff.is_some())
     }
 
     pub fn find_mut(&mut self, path: &Path) -> Option<&mut OpenFile> {
-        self.files.iter_mut().find(|file| file.path == path)
+        self.files
+            .iter_mut()
+            .find(|file| file.path == path && file.diff.is_none())
+    }
+
+    /// Replaces the file's earlier diff view or an unedited preview, so diffs don't pile up.
+    pub fn open_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
+        let file = OpenFile::diff_view(path.clone(), label, diff);
+        let replaced = self.diff_position(&path).or_else(|| {
+            self.files
+                .iter()
+                .position(|open| open.preview && !open.dirty())
+        });
+        match replaced {
+            Some(index) => {
+                self.files[index] = file;
+                self.shown = index;
+            }
+            None => {
+                self.files.push(file);
+                self.shown = self.files.len() - 1;
+            }
+        }
     }
 
     pub fn open(&mut self, path: PathBuf, label: String, preview: bool) -> io::Result<()> {
@@ -520,6 +590,41 @@ mod tests {
             files.open(path, (*file).into(), false).unwrap();
         }
         files
+    }
+
+    fn diff_of(text: &str) -> Diff {
+        Diff {
+            text: text.to_owned(),
+            kinds: vec![LineKind::Added; text.lines().count()],
+        }
+    }
+
+    #[test]
+    fn a_diff_view_never_matches_the_real_file() {
+        let mut files = open_files("open-files-diff-real", &["a.rs"]);
+        let path = files.files[0].path.clone();
+        files.open_diff(path.clone(), "a.rs".into(), diff_of("x"));
+        assert_eq!(files.files.len(), 2);
+        assert_eq!(files.position(&path), Some(0));
+        assert_eq!(files.diff_position(&path), Some(1));
+        assert_eq!(files.shown, 1);
+    }
+
+    #[test]
+    fn opening_a_diff_again_replaces_it() {
+        let mut files = OpenFiles::default();
+        let path = PathBuf::from("/nowhere/a.rs");
+        files.open_diff(path.clone(), "a.rs".into(), diff_of("one"));
+        files.open_diff(path.clone(), "a.rs".into(), diff_of("two"));
+        assert_eq!(files.files.len(), 1);
+        assert_eq!(files.files[0].text(), "two");
+    }
+
+    #[test]
+    fn a_diff_view_is_never_dirty() {
+        let file = OpenFile::diff_view("/nowhere/a.rs".into(), "a.rs".into(), diff_of("x"));
+        assert!(!file.dirty());
+        assert!(file.preview);
     }
 
     #[test]

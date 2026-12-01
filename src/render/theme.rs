@@ -64,3 +64,5 @@ pub fn syntax(style: &str) -> Color32 {
 pub const CODE: Color32 = Color32::from_rgb(0xab, 0xb2, 0xbf);
 pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x26, 0x29, 0x2c);
 pub const FIND_MATCH: Color32 = Color32::from_rgb(0x51, 0x4a, 0x2a);
+pub const DIFF_ADDED: Color32 = Color32::from_rgb(0x1f, 0x33, 0x27);
+pub const DIFF_REMOVED: Color32 = Color32::from_rgb(0x3a, 0x22, 0x24);

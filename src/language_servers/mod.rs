@@ -248,7 +248,7 @@ impl LanguageServers {
 
     /// Call for each tab's open files.
     pub fn sync(&mut self, ctx: &egui::Context, files: &mut [OpenFile]) {
-        for file in files {
+        for file in files.iter_mut().filter(|file| file.diff.is_none()) {
             let Some((kind, language)) = Kind::of(&file.path) else {
                 continue;
             };

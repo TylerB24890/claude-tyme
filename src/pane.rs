@@ -206,7 +206,12 @@ impl Pane {
     }
 
     fn run_lints(&mut self, ctx: &egui::Context, tool_path: Option<&OsStr>) {
-        for file in &mut self.files.files {
+        for file in self
+            .files
+            .files
+            .iter_mut()
+            .filter(|file| file.diff.is_none())
+        {
             let revision = file.doc.revision();
             let waited = file.edited.elapsed();
             let paused = file.linted != Some(revision) && waited >= LINT_PAUSE;
@@ -252,7 +257,7 @@ impl Pane {
         tool_path: Option<&OsStr>,
         session_dir: &Path,
     ) {
-        let Some(file) = self.files.shown_mut() else {
+        let Some(file) = self.files.shown_mut().filter(|file| file.diff.is_none()) else {
             return;
         };
         if self.formats.iter().any(|format| format.path == file.path) {
@@ -325,7 +330,9 @@ impl Pane {
             return;
         }
         self.last_check = Some(Instant::now());
-        if let Some(file) = self.files.shown_mut() {
+        if let Some(file) = self.files.shown_mut()
+            && file.diff.is_none()
+        {
             file.check_disk();
         }
     }
