@@ -32,6 +32,7 @@ pub struct TabRow {
     pub branch: Option<String>,
     pub project: String,
     pub status: Activity,
+    pub note: Option<String>,
     pub files: Vec<FileRow>,
     pub shown_file: Option<usize>,
 }
@@ -527,7 +528,14 @@ pub fn tab_row(
                 ui.add(
                     egui::Label::new(RichText::new(&row.label).size(14.0).color(TEXT)).truncate(),
                 );
-                if let Some(branch) = &row.branch {
+                if let Some(note) = &row.note {
+                    let color = if row.status == Activity::Failed {
+                        ERROR
+                    } else {
+                        CLAUDE
+                    };
+                    ui.add(egui::Label::new(RichText::new(note).size(12.0).color(color)).wrap());
+                } else if let Some(branch) = &row.branch {
                     ui.add(
                         egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
                             .truncate(),
@@ -572,6 +580,10 @@ fn status_marker(ui: &egui::Ui, center: egui::Pos2, status: Activity) {
         }
         Activity::Failed => {
             ui.painter().circle_filled(center, DOT_RADIUS, ERROR);
+        }
+        Activity::Paused => {
+            ui.painter()
+                .circle_stroke(center, DOT_RADIUS, Stroke::new(1.5, STATUS_COLOR));
         }
         Activity::Idle => {}
     }

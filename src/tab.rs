@@ -10,7 +10,7 @@ use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
 use eframe::egui;
 
-use crate::activity::Activity;
+use crate::activity::{self, Activity};
 use crate::background::in_background;
 use crate::editor::merge::claude_command;
 use crate::editor::open_file::OpenFiles;
@@ -63,6 +63,8 @@ pub struct Tab {
     launching: bool,
     mode: Mode,
     activity: Activity,
+    /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
+    note: Option<String>,
     shell_history: History,
     claude_history: History,
     claude_history_file: PathBuf,
@@ -111,6 +113,7 @@ impl Tab {
             launching: false,
             mode: Mode::Starting,
             activity: Activity::Idle,
+            note: None,
             shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
@@ -170,16 +173,21 @@ impl Tab {
                 }
                 Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
-                Signal::Claude(ClaudeSignal::SessionStart) => self.launching = false,
+                Signal::Claude(ClaudeSignal::SessionStart, _) => self.launching = false,
                 _ => {}
             }
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
                 self.repo = repo_info(&self.cwd);
             }
-            tool_done |= signal == Signal::Claude(ClaudeSignal::ToolDone);
+            if let Some(note) = activity::note(&signal) {
+                self.note = note;
+            }
+            tool_done |= matches!(signal, Signal::Claude(ClaudeSignal::ToolDone, _));
             files_changed |= matches!(
                 signal,
-                Signal::Prompt | Signal::Cwd(_) | Signal::Claude(ClaudeSignal::Stop)
+                Signal::Prompt
+                    | Signal::Cwd(_)
+                    | Signal::Claude(ClaudeSignal::Stop | ClaudeSignal::Paused, _)
             );
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
@@ -473,6 +481,7 @@ impl Tab {
             branch: self.repo.as_ref().map(|repo| repo.branch.clone()),
             project: project_name(&self.cwd, root, &self.home),
             status: self.status(),
+            note: self.note.clone(),
             files: self
                 .pane
                 .files
@@ -488,8 +497,9 @@ impl Tab {
         }
     }
 
-    pub fn working(&self) -> bool {
-        self.activity == Activity::Working
+    /// Working, or paused with background work that will wake Claude again.
+    pub fn busy(&self) -> bool {
+        matches!(self.activity, Activity::Working | Activity::Paused)
     }
 
     pub fn mark_seen(&mut self) {
@@ -665,6 +675,7 @@ impl Tab {
         let working = self.activity == Activity::Working;
         if working {
             self.activity = Activity::Idle;
+            self.note = None;
             self.prompt_restored = true;
         }
         working

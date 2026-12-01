@@ -44,15 +44,16 @@ impl Mode {
             (Mode::Claude(_), ModeEvent::Signal(Signal::Exec(_))) => self,
             (_, ModeEvent::Signal(Signal::Exec(word))) if is_claude(word) => CLAUDE_STARTING,
             (_, ModeEvent::Signal(Signal::Exec(_))) => Mode::Running,
-            (Mode::Running, ModeEvent::Signal(Signal::Claude(SessionStart))) => CLAUDE_VISIBLE,
+            (Mode::Running, ModeEvent::Signal(Signal::Claude(SessionStart, _))) => CLAUDE_VISIBLE,
             (
                 Mode::Claude(ClaudeBox::Visible),
-                ModeEvent::Signal(Signal::Claude(Permission | Ask)) | ModeEvent::Handoff,
+                ModeEvent::Signal(Signal::Claude(Permission | Ask, _)) | ModeEvent::Handoff,
             ) => Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)),
             (
                 Mode::Claude(ClaudeBox::Hidden(HideReason::Claude)),
                 ModeEvent::Signal(Signal::Claude(
-                    SessionStart | PromptSubmit | ToolDone | Stop | StopFailure | Idle,
+                    SessionStart | PromptSubmit | ToolDone | Stop | Paused | StopFailure | Idle,
+                    _,
                 ))
                 | ModeEvent::EscWhileHidden,
             ) => CLAUDE_VISIBLE,
@@ -105,7 +106,7 @@ mod tests {
     }
 
     fn claude(signal: ClaudeSignal) -> ModeEvent {
-        ModeEvent::Signal(Signal::Claude(signal))
+        ModeEvent::Signal(Signal::Claude(signal, String::new()))
     }
 
     #[test]

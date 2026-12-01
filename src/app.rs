@@ -613,7 +613,7 @@ impl eframe::App for App {
             self.apply_shortcut(&ctx, found);
         }
         self.update_tabs(&ctx);
-        self.keep_awake.set(self.tabs.values().any(Tab::working));
+        self.keep_awake.set(self.tabs.values().any(Tab::busy));
         self.languages.begin(&ctx);
         for tab in self.tabs.values_mut() {
             tab.sync_languages(&ctx, &mut self.languages);

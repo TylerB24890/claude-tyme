@@ -4,6 +4,7 @@ use crate::terminal::signals::{ClaudeSignal, Signal};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Activity {
     Idle,
+    Paused,
     Working,
     Done,
     Failed,
@@ -14,13 +15,14 @@ impl Activity {
     /// NeedsYou comes from the input mode, not from here, so it also covers Claude's startup prompts.
     pub fn next(self, signal: &Signal) -> Activity {
         match signal {
-            Signal::Claude(ClaudeSignal::PromptSubmit | ClaudeSignal::ToolDone) => {
+            Signal::Claude(ClaudeSignal::PromptSubmit | ClaudeSignal::ToolDone, _) => {
                 Activity::Working
             }
-            Signal::Claude(ClaudeSignal::Stop) => Activity::Done,
-            Signal::Claude(ClaudeSignal::StopFailure) => Activity::Failed,
-            Signal::Claude(ClaudeSignal::SessionStart) | Signal::Prompt => Activity::Idle,
-            Signal::Claude(ClaudeSignal::Idle) if self == Activity::Working => Activity::Idle,
+            Signal::Claude(ClaudeSignal::Stop, _) => Activity::Done,
+            Signal::Claude(ClaudeSignal::Paused, _) => Activity::Paused,
+            Signal::Claude(ClaudeSignal::StopFailure, _) => Activity::Failed,
+            Signal::Claude(ClaudeSignal::SessionStart, _) | Signal::Prompt => Activity::Idle,
+            Signal::Claude(ClaudeSignal::Idle, _) if self == Activity::Working => Activity::Idle,
             _ => self,
         }
     }
@@ -37,12 +39,62 @@ impl Activity {
     }
 }
 
+/// The line a tab row shows in place of its branch: what Claude is waiting for, or why it failed. None leaves the current line; Some(None) clears it.
+pub fn note(signal: &Signal) -> Option<Option<String>> {
+    let Signal::Claude(kind, detail) = signal else {
+        return matches!(signal, Signal::Prompt).then_some(None);
+    };
+    Some(match kind {
+        ClaudeSignal::Permission if detail.is_empty() => Some("Needs approval".to_owned()),
+        ClaudeSignal::Permission => Some(format!("Approve {detail}")),
+        ClaudeSignal::Ask => Some("Question".to_owned()),
+        ClaudeSignal::StopFailure if detail.is_empty() => Some("Failed".to_owned()),
+        ClaudeSignal::StopFailure => {
+            let reason = detail.replace('_', " ");
+            let mut chars = reason.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+        }
+        ClaudeSignal::Idle => return None,
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn claude(signal: ClaudeSignal) -> Signal {
-        Signal::Claude(signal)
+        Signal::Claude(signal, String::new())
+    }
+
+    #[test]
+    fn stopping_with_background_work_pauses_until_claude_resumes() {
+        let paused = Activity::Working.next(&claude(ClaudeSignal::Paused));
+        assert_eq!(paused, Activity::Paused);
+        assert_eq!(paused.next(&claude(ClaudeSignal::Idle)), Activity::Paused);
+        assert_eq!(
+            paused.next(&claude(ClaudeSignal::ToolDone)),
+            Activity::Working
+        );
+        assert_eq!(paused.seen(), Activity::Paused);
+    }
+
+    #[test]
+    fn notes_say_what_claude_is_waiting_for() {
+        let with = |signal, detail: &str| note(&Signal::Claude(signal, detail.into()));
+        assert_eq!(
+            with(ClaudeSignal::Permission, "Bash: npm test"),
+            Some(Some("Approve Bash: npm test".into()))
+        );
+        assert_eq!(with(ClaudeSignal::Ask, ""), Some(Some("Question".into())));
+        assert_eq!(
+            with(ClaudeSignal::StopFailure, "rate_limit"),
+            Some(Some("Rate limit".into()))
+        );
+        assert_eq!(with(ClaudeSignal::ToolDone, ""), Some(None));
+        assert_eq!(note(&Signal::Submitted), None);
     }
 
     #[test]

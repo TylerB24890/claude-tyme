@@ -10,6 +10,10 @@ fn plugin_dir() -> PathBuf {
 }
 
 fn run_signal(event: &str, inside_claude_tyme: bool) -> (String, bool) {
+    run_signal_with(event, inside_claude_tyme, "{}")
+}
+
+fn run_signal_with(event: &str, inside_claude_tyme: bool, input: &str) -> (String, bool) {
     let mut command = Command::new(plugin_dir().join("scripts/signal.sh"));
     command
         .arg(event)
@@ -21,7 +25,12 @@ fn run_signal(event: &str, inside_claude_tyme: bool) -> (String, bool) {
         command.env_remove("CLAUDE_TYME");
     }
     let mut child = command.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     (
         String::from_utf8(output.stdout).unwrap(),
@@ -37,6 +46,41 @@ fn signal_outputs_terminal_sequence_inside_claude_tyme() {
         stdout,
         r#"{"terminalSequence":"\u001b]777;claude-tyme;claude;permission\u0007"}"#.to_owned()
             + "\n"
+    );
+}
+
+fn sequence(body: &str) -> String {
+    format!(r#"{{"terminalSequence":"\u001b]777;claude-tyme;claude;{body}\u0007"}}"#) + "\n"
+}
+
+#[test]
+fn stopping_with_background_tasks_signals_paused() {
+    let busy = r#"{"background_tasks":[{"id":"a","type":"shell"}]}"#;
+    assert_eq!(run_signal_with("stop", true, busy).0, sequence("paused"));
+    let done = r#"{"background_tasks":[]}"#;
+    assert_eq!(run_signal_with("stop", true, done).0, sequence("stop"));
+}
+
+#[test]
+fn a_permission_signal_names_the_tool_and_what_it_runs() {
+    let bash = r#"{"tool_name":"Bash","tool_input":{"command":"npm test"}}"#;
+    assert_eq!(
+        run_signal_with("permission", true, bash).0,
+        sequence("permission;Bash: npm test")
+    );
+    let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/p/a \"b\".rs"}}"#;
+    assert_eq!(
+        run_signal_with("permission", true, edit).0,
+        sequence("permission;Edit: /p/a b.rs")
+    );
+}
+
+#[test]
+fn a_failure_signal_carries_its_reason() {
+    let failed = r#"{"error":"rate_limit"}"#;
+    assert_eq!(
+        run_signal_with("stop-failure", true, failed).0,
+        sequence("stop-failure;rate_limit")
     );
 }
 

@@ -8,7 +8,8 @@ pub enum Signal {
     Cwd(PathBuf),
     Exec(String),
     Submitted,
-    Claude(ClaudeSignal),
+    /// A Claude Code hook event, with the detail its hook added: the tool waiting for approval, or why a turn failed.
+    Claude(ClaudeSignal, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,6 +20,8 @@ pub enum ClaudeSignal {
     Ask,
     ToolDone,
     Stop,
+    /// Claude stopped with background work still running, which wakes it again when done.
+    Paused,
     StopFailure,
     Idle,
 }
@@ -32,6 +35,7 @@ impl ClaudeSignal {
             b"ask" => Some(ClaudeSignal::Ask),
             b"tool-done" => Some(ClaudeSignal::ToolDone),
             b"stop" => Some(ClaudeSignal::Stop),
+            b"paused" => Some(ClaudeSignal::Paused),
             b"stop-failure" => Some(ClaudeSignal::StopFailure),
             b"idle" => Some(ClaudeSignal::Idle),
             _ => None,
@@ -83,8 +87,8 @@ fn parse_osc(params: &[&[u8]]) -> Option<Signal> {
         [b"777", b"claude-tyme", b"cwd", rest @ ..] => Some(Signal::Cwd(PathBuf::from(join(rest)))),
         [b"777", b"claude-tyme", b"exec", rest @ ..] => Some(Signal::Exec(join(rest))),
         [b"777", b"claude-tyme", b"submitted"] => Some(Signal::Submitted),
-        [b"777", b"claude-tyme", b"claude", name, ..] => {
-            ClaudeSignal::from_name(name).map(Signal::Claude)
+        [b"777", b"claude-tyme", b"claude", name, rest @ ..] => {
+            ClaudeSignal::from_name(name).map(|kind| Signal::Claude(kind, join(rest)))
         }
         _ => None,
     }
@@ -138,11 +142,26 @@ mod tests {
     fn claude_events() {
         assert_eq!(
             scan(b"\x1b]777;claude-tyme;claude;permission\x07"),
-            vec![Signal::Claude(ClaudeSignal::Permission)]
+            vec![Signal::Claude(ClaudeSignal::Permission, String::new())]
         );
         assert_eq!(
             scan(b"\x1b]777;claude-tyme;claude;stop-failure\x07"),
-            vec![Signal::Claude(ClaudeSignal::StopFailure)]
+            vec![Signal::Claude(ClaudeSignal::StopFailure, String::new())]
+        );
+    }
+
+    #[test]
+    fn claude_events_carry_their_detail() {
+        assert_eq!(
+            scan(b"\x1b]777;claude-tyme;claude;permission;Bash: echo a;b\x07"),
+            vec![Signal::Claude(
+                ClaudeSignal::Permission,
+                "Bash: echo a;b".into()
+            )]
+        );
+        assert_eq!(
+            scan(b"\x1b]777;claude-tyme;claude;paused\x07"),
+            vec![Signal::Claude(ClaudeSignal::Paused, String::new())]
         );
     }
 
