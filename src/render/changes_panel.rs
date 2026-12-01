@@ -135,7 +135,9 @@ impl ChangesPanel {
     }
 }
 
+/// Wrapping labels have no width of their own, so the list claims the panel's width or the panel shrinks to a sliver.
 fn show(ui: &mut egui::Ui, changes: &[Change], font: FontId) -> Option<usize> {
+    ui.set_min_width(ui.available_width());
     if changes.is_empty() {
         ui.label(RichText::new("No changes").font(font).color(STATUS_COLOR));
         return None;
