@@ -11,6 +11,73 @@ const PHPCS_CONFIGS: [&str; 4] = [
     "phpcs.xml.dist",
 ];
 
+const ESLINT_EXTENSIONS: [&str; 9] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
+const ESLINT_CONFIGS: [&str; 12] = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    "eslint.config.mts",
+    "eslint.config.cts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.json",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+];
+const STYLELINT_EXTENSIONS: [&str; 3] = ["css", "scss", "less"];
+const STYLELINT_CONFIGS: [&str; 10] = [
+    ".stylelintrc",
+    ".stylelintrc.json",
+    ".stylelintrc.yaml",
+    ".stylelintrc.yml",
+    ".stylelintrc.js",
+    ".stylelintrc.cjs",
+    ".stylelintrc.mjs",
+    "stylelint.config.js",
+    "stylelint.config.cjs",
+    "stylelint.config.mjs",
+];
+
+/// The project's ESLint for a file it checks, with the file's text read from stdin.
+pub fn eslint(file: &Path, path: Option<&OsStr>) -> Option<Command> {
+    if !ESLINT_EXTENSIONS.contains(&extension(file)?.as_str()) {
+        return None;
+    }
+    let configured = |dir: &Path| has_any(dir, &ESLINT_CONFIGS) || package_has(dir, "eslintConfig");
+    let mut command = command(file, "node_modules/.bin/eslint", configured, path)?;
+    command
+        .args(["--stdin", "--format", "json", "--stdin-filename"])
+        .arg(file);
+    Some(command)
+}
+
+/// The project's Stylelint for a file it checks, with the file's text read from stdin.
+pub fn stylelint(file: &Path, path: Option<&OsStr>) -> Option<Command> {
+    if !STYLELINT_EXTENSIONS.contains(&extension(file)?.as_str()) {
+        return None;
+    }
+    let configured = |dir: &Path| has_any(dir, &STYLELINT_CONFIGS) || package_has(dir, "stylelint");
+    let mut command = command(file, "node_modules/.bin/stylelint", configured, path)?;
+    command.args(["--stdin", "--stdin-filename"]).arg(file);
+    Some(command)
+}
+
+/// The major version of the npm package installed beside a project tool's program in `node_modules/.bin`.
+pub fn package_major(command: &Command, package: &str) -> Option<u64> {
+    let modules = Path::new(command.get_program()).parent()?.parent()?;
+    let bytes = std::fs::read(modules.join(package).join("package.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    manifest
+        .get("version")?
+        .as_str()?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// A tool is used only when the file's project has both the program and a config for it, so a project is never checked or rewritten by a tool it doesn't use.
 pub fn command(
     file: &Path,

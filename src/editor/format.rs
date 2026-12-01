@@ -27,11 +27,13 @@ const PRETTIER_CONFIGS: [&str; 12] = [
 enum Tool {
     Prettier,
     Phpcbf,
+    EslintFix,
+    StylelintFix,
 }
 
+/// The project's tools that rewrite a file on save, run in turn: its linter's fixes first, then its formatter, as VS Code orders them.
 pub struct Formatter {
-    tool: Tool,
-    command: Command,
+    steps: Vec<(Tool, Command)>,
 }
 
 impl Formatter {
@@ -40,59 +42,87 @@ impl Formatter {
         if extension == "php" {
             let command = project_tool::phpcs(file, "vendor/bin/phpcbf", &["-q"], path)?;
             return Some(Formatter {
-                tool: Tool::Phpcbf,
-                command,
+                steps: vec![(Tool::Phpcbf, command)],
             });
         }
-        if !PRETTIER_EXTENSIONS.contains(&extension.as_str()) {
-            return None;
+        let mut steps = Vec::new();
+        if let Some(mut command) = project_tool::eslint(file, path) {
+            command.arg("--fix-dry-run");
+            steps.push((Tool::EslintFix, command));
         }
-        let configured =
-            |dir: &Path| has_any(dir, &PRETTIER_CONFIGS) || package_has(dir, "prettier");
-        let mut command =
-            project_tool::command(file, "node_modules/.bin/prettier", configured, path)?;
-        command.arg("--stdin-filepath").arg(file);
-        Some(Formatter {
-            tool: Tool::Prettier,
-            command,
-        })
+        if let Some(mut command) = project_tool::stylelint(file, path)
+            && project_tool::package_major(&command, "stylelint").is_some_and(|major| major >= 16)
+        {
+            command.arg("--fix");
+            steps.push((Tool::StylelintFix, command));
+        }
+        if PRETTIER_EXTENSIONS.contains(&extension.as_str()) {
+            let configured =
+                |dir: &Path| has_any(dir, &PRETTIER_CONFIGS) || package_has(dir, "prettier");
+            if let Some(mut command) =
+                project_tool::command(file, "node_modules/.bin/prettier", configured, path)
+            {
+                command.arg("--stdin-filepath").arg(file);
+                steps.push((Tool::Prettier, command));
+            }
+        }
+        (!steps.is_empty()).then_some(Formatter { steps })
     }
 
     pub fn run(self, text: &str) -> Result<String, String> {
-        let output = project_tool::run(self.command, text).map_err(|err| err.to_string())?;
-        let formatted = String::from_utf8_lossy(&output.stdout);
-        if accepts(self.tool, output.status.code(), text, &formatted) {
-            return Ok(formatted.into_owned());
+        let mut text = text.to_owned();
+        for (tool, command) in self.steps {
+            let output = project_tool::run(command, &text).map_err(|err| err.to_string())?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            text = match accepted(tool, output.status.code(), &text, &stdout) {
+                Some(rewritten) => rewritten,
+                None => {
+                    return Err(project_tool::first_line(&output)
+                        .unwrap_or_else(|| "the formatter failed".to_owned()));
+                }
+            };
         }
-        Err(project_tool::first_line(&output).unwrap_or_else(|| "the formatter failed".to_owned()))
+        Ok(text)
+    }
+}
+
+/// A step's rewritten text, or None when it failed. ESLint and Stylelint exit non-zero when problems are left after fixing, which still counts; ESLint only includes the text when it changed something.
+fn accepted(tool: Tool, code: Option<i32>, input: &str, output: &str) -> Option<String> {
+    match tool {
+        Tool::EslintFix if matches!(code, Some(0 | 1)) => {
+            let report: serde_json::Value = serde_json::from_str(output).ok()?;
+            let fixed = report.get(0)?.get("output").and_then(|text| text.as_str());
+            Some(fixed.unwrap_or(input).to_owned())
+        }
+        Tool::StylelintFix if matches!(code, Some(0 | 2)) => Some(output.to_owned()),
+        Tool::Prettier | Tool::Phpcbf if accepts(tool, code, input, output) => {
+            Some(output.to_owned())
+        }
+        _ => None,
     }
 }
 
 /// phpcbf exits non-zero even when it worked, and PHP can print warnings ahead of the file, so its output only counts when it starts the way the input did.
 fn accepts(tool: Tool, code: Option<i32>, input: &str, output: &str) -> bool {
     match tool {
-        Tool::Prettier => code == Some(0),
         Tool::Phpcbf => {
             let start = |text: &str| text.chars().take(2).collect::<String>();
             code.is_some_and(|code| code < 16)
                 && !output.is_empty()
                 && start(input) == start(output)
         }
+        _ => code == Some(0),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Fixture, fixture};
+    use crate::test_support::{Fixture, fixture, tool};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
-    fn tool(dir: &Path, program: &str, script: &str) {
-        let path = dir.join(program);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fn tools(formatter: &Formatter) -> Vec<Tool> {
+        formatter.steps.iter().map(|(tool, _)| *tool).collect()
     }
 
     fn project() -> Fixture {
@@ -111,7 +141,7 @@ mod tests {
         assert!(Formatter::find(&file, None).is_none());
         fs::write(dir.join("package.json"), r#"{"prettier": {}}"#).unwrap();
         let formatter = Formatter::find(&file, None).unwrap();
-        assert_eq!(formatter.tool, Tool::Prettier);
+        assert_eq!(tools(&formatter), [Tool::Prettier]);
         assert_eq!(formatter.run("let a;").unwrap(), "LET A;");
         assert!(Formatter::find(&dir.join("src/a.rs"), None).is_none());
     }
@@ -147,7 +177,7 @@ mod tests {
         tool(&dir, "vendor/bin/phpcbf", "tr a-z A-Z; exit 1");
         let file = dir.join("src/a.php");
         let formatter = Formatter::find(&file, None).unwrap();
-        assert_eq!(formatter.tool, Tool::Phpcbf);
+        assert_eq!(tools(&formatter), [Tool::Phpcbf]);
         assert_eq!(formatter.run("<?php echo 1;").unwrap(), "<?PHP ECHO 1;");
         tool(
             &dir,
@@ -166,5 +196,56 @@ mod tests {
             "\nDeprecated: x\n<?php"
         ));
         assert!(!accepts(Tool::Phpcbf, Some(16), "<?php", "<?php"));
+    }
+
+    #[test]
+    fn eslint_fixes_run_before_prettier() {
+        let dir = project();
+        fs::write(dir.join("eslint.config.js"), "").unwrap();
+        fs::write(dir.join(".prettierrc"), "{}").unwrap();
+        tool(
+            &dir,
+            "node_modules/.bin/eslint",
+            r#"cat >/dev/null; echo '[{"output":"fixed;"}]'; exit 1"#,
+        );
+        tool(&dir, "node_modules/.bin/prettier", "tr a-z A-Z");
+        let formatter = Formatter::find(&dir.join("src/a.js"), None).unwrap();
+        assert_eq!(tools(&formatter), [Tool::EslintFix, Tool::Prettier]);
+        assert_eq!(formatter.run("broken").unwrap(), "FIXED;");
+    }
+
+    #[test]
+    fn eslint_with_nothing_to_fix_leaves_the_text() {
+        let dir = project();
+        fs::write(dir.join("eslint.config.js"), "").unwrap();
+        tool(
+            &dir,
+            "node_modules/.bin/eslint",
+            r#"cat >/dev/null; echo '[{"messages":[]}]'"#,
+        );
+        let formatter = Formatter::find(&dir.join("src/a.js"), None).unwrap();
+        assert_eq!(formatter.run("let a;").unwrap(), "let a;");
+    }
+
+    #[test]
+    fn stylelint_fixes_only_from_version_16() {
+        let dir = project();
+        fs::write(dir.join(".stylelintrc.json"), "{}").unwrap();
+        tool(&dir, "node_modules/.bin/stylelint", "tr a-z A-Z; exit 2");
+        let version = |v: &str| {
+            fs::create_dir_all(dir.join("node_modules/stylelint")).unwrap();
+            fs::write(
+                dir.join("node_modules/stylelint/package.json"),
+                format!(r#"{{"version":"{v}"}}"#),
+            )
+            .unwrap();
+        };
+        let file = dir.join("src/a.scss");
+        version("15.11.0");
+        assert!(Formatter::find(&file, None).is_none());
+        version("16.2.1");
+        let formatter = Formatter::find(&file, None).unwrap();
+        assert_eq!(tools(&formatter), [Tool::StylelintFix]);
+        assert_eq!(formatter.run("a {}").unwrap(), "A {}");
     }
 }

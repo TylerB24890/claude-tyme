@@ -36,6 +36,15 @@ impl AsRef<Path> for Fixture {
     }
 }
 
+/// Writes an executable shell script standing in for a project tool.
+pub fn tool(dir: &Path, program: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(program);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Writes the file into the folder and opens it.
 pub fn open_file(dir: &Path, name: &str, text: &str) -> OpenFile {
     let path = dir.join(name);

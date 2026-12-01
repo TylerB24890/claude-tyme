@@ -5,23 +5,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use super::diagnostics::{Diagnostic, Severity};
-use super::project_tool::{self, has_any, package_has};
-
-const ESLINT_EXTENSIONS: [&str; 9] = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue"];
-const ESLINT_CONFIGS: [&str; 12] = [
-    "eslint.config.js",
-    "eslint.config.mjs",
-    "eslint.config.cjs",
-    "eslint.config.ts",
-    "eslint.config.mts",
-    "eslint.config.cts",
-    ".eslintrc",
-    ".eslintrc.js",
-    ".eslintrc.cjs",
-    ".eslintrc.json",
-    ".eslintrc.yml",
-    ".eslintrc.yaml",
-];
+use super::project_tool;
 
 pub struct Linter {
     pub source: &'static str,
@@ -41,19 +25,18 @@ impl Linter {
                 command,
             });
         }
-        if !ESLINT_EXTENSIONS.contains(&extension.as_str()) {
-            return None;
+        if let Some(command) = project_tool::eslint(file, path) {
+            return Some(Linter {
+                source: "eslint",
+                parse: eslint_diagnostics,
+                command,
+            });
         }
-        let configured =
-            |dir: &Path| has_any(dir, &ESLINT_CONFIGS) || package_has(dir, "eslintConfig");
-        let mut command =
-            project_tool::command(file, "node_modules/.bin/eslint", configured, path)?;
-        command
-            .args(["--stdin", "--format", "json", "--stdin-filename"])
-            .arg(file);
+        let mut command = project_tool::stylelint(file, path)?;
+        command.args(["--formatter", "json"]);
         Some(Linter {
-            source: "eslint",
-            parse: eslint_diagnostics,
+            source: "stylelint",
+            parse: stylelint_diagnostics,
             command,
         })
     }
@@ -64,13 +47,16 @@ impl Linter {
             Err(err) => return vec![Diagnostic::failure(self.source, &err.to_string())],
         };
         let report = String::from_utf8_lossy(&output.stdout);
-        (self.parse)(&report).unwrap_or_else(|| {
-            let reason = project_tool::first_line(&output);
-            vec![Diagnostic::failure(
-                self.source,
-                reason.as_deref().unwrap_or("no report"),
-            )]
-        })
+        let errors = String::from_utf8_lossy(&output.stderr);
+        (self.parse)(&report)
+            .or_else(|| (self.parse)(&errors))
+            .unwrap_or_else(|| {
+                let reason = project_tool::first_line(&output);
+                vec![Diagnostic::failure(
+                    self.source,
+                    reason.as_deref().unwrap_or("no report"),
+                )]
+            })
     }
 }
 
@@ -97,6 +83,39 @@ fn eslint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
             line: line.saturating_sub(1) as usize,
             columns: Some(start..end.max(start + 1)),
             message: with_rule(message, "message", "ruleId"),
+        }
+    });
+    Some(found.collect())
+}
+
+/// Stylelint 16 writes its report to stderr and older versions to stdout, so the caller tries both. Its messages already name their rule.
+fn stylelint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
+    let report: Value = serde_json::from_str(report).ok()?;
+    let warnings = report.get(0)?.get("warnings")?.as_array()?;
+    let number = |warning: &Value, key: &str| warning.get(key).and_then(Value::as_u64);
+    let found = warnings.iter().map(|warning| {
+        let line = number(warning, "line").unwrap_or(1);
+        let start = number(warning, "column").unwrap_or(1).saturating_sub(1) as usize;
+        let end = match number(warning, "endColumn") {
+            Some(end) if number(warning, "endLine") == Some(line) => {
+                (end as usize).saturating_sub(1)
+            }
+            _ => usize::MAX,
+        };
+        Diagnostic {
+            source: "stylelint",
+            severity: if warning.get("severity").and_then(Value::as_str) == Some("error") {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+            line: line.saturating_sub(1) as usize,
+            columns: Some(start..end.max(start + 1)),
+            message: warning
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         }
     });
     Some(found.collect())
@@ -176,5 +195,27 @@ mod tests {
         assert_eq!((found[1].line, found[1].severity), (3, Severity::Warning));
         assert_eq!(found[1].columns, None);
         assert!(phpcs_diagnostics("ERROR: the standard is not installed").is_none());
+    }
+
+    #[test]
+    fn stylelint_problems_are_read_from_stderr() {
+        let dir = crate::test_support::fixture();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".stylelintrc.json"), "{}").unwrap();
+        crate::test_support::tool(
+            &dir,
+            "node_modules/.bin/stylelint",
+            r#"cat >/dev/null; echo '[{"warnings":[{"line":2,"column":3,"endLine":2,"endColumn":8,"rule":"color-no-invalid-hex","severity":"error","text":"Unexpected invalid hex color (color-no-invalid-hex)"}]}]' >&2; exit 2"#,
+        );
+        let found = Linter::find(&dir.join("a.css"), None).unwrap().run("a {}");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].source, "stylelint");
+        assert_eq!(found[0].line, 1);
+        assert_eq!(found[0].columns, Some(2..7));
+        assert_eq!(found[0].severity, Severity::Error);
+        assert_eq!(
+            found[0].message,
+            "Unexpected invalid hex color (color-no-invalid-hex)"
+        );
     }
 }
