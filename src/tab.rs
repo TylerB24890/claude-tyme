@@ -21,9 +21,10 @@ use crate::input::highlight::{layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
+use crate::input::routing::Shortcut;
 use crate::input::routing::{Route, route_frame, route_toggles};
-use crate::language_servers::LanguageServers;
 use crate::language_servers::protocol::Location;
+use crate::language_servers::{Ask, LanguageServers};
 use crate::layout::TabId;
 use crate::pane::{Pane, PaneRequest};
 use crate::project_files;
@@ -428,6 +429,36 @@ impl Tab {
 
     pub fn pane_focused(&self) -> bool {
         self.pane.focused && !self.pane.files.files.is_empty()
+    }
+
+    /// Runs an editor action on the shown file and gives the editor the keyboard.
+    pub fn editor_action(&mut self, action: Shortcut) {
+        let Some(file) = self
+            .pane
+            .files
+            .shown_mut()
+            .filter(|file| file.diff.is_none())
+        else {
+            return;
+        };
+        match action {
+            Shortcut::Find => file.open_find(),
+            Shortcut::GoToDefinition => file.ask = Some(Ask::Definition(file.doc.primary().head)),
+            Shortcut::RenameSymbol => file.start_rename(),
+            Shortcut::QuickFix => file.ask_for_actions(),
+            Shortcut::FormatDocument => file.ask = Some(Ask::Format),
+            _ => return,
+        }
+        self.set_pane_focused(true);
+    }
+
+    /// Whether a file the editor can act on is shown.
+    pub fn has_editable_file(&self) -> bool {
+        let files = &self.pane.files;
+        files
+            .files
+            .get(files.shown)
+            .is_some_and(|file| file.diff.is_none())
     }
 
     pub fn set_pane_focused(&mut self, focused: bool) {

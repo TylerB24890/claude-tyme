@@ -4,6 +4,7 @@ use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
+use crate::actions::label;
 use crate::app::APP_NAME;
 use crate::input::routing::Shortcut;
 
@@ -40,19 +41,19 @@ impl MenuIds {
 impl AppMenu {
     pub fn install(ctx: &egui::Context) -> muda::Result<AppMenu> {
         let toggle_tree = MenuItem::new(
-            "Toggle File Explorer",
+            label(Shortcut::ToggleTree),
             true,
             Some(Accelerator::new(Modifiers::META, Code::KeyE)),
         );
         let toggle_changes = MenuItem::new(
-            "Toggle Changed Files",
+            label(Shortcut::ToggleChanges),
             true,
             Some(Accelerator::new(
                 Modifiers::META | Modifiers::SHIFT,
                 Code::KeyE,
             )),
         );
-        let toggle_servers = MenuItem::new("Language Servers", true, None);
+        let toggle_servers = MenuItem::new(label(Shortcut::ToggleServers), true, None);
         let quit = MenuItem::new(
             format!("Quit {APP_NAME}"),
             true,

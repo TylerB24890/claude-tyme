@@ -49,6 +49,12 @@ pub enum Shortcut {
     Quit,
     Save,
     SwitchTo(usize),
+    OpenPalette,
+    Find,
+    GoToDefinition,
+    RenameSymbol,
+    QuickFix,
+    FormatDocument,
 }
 
 pub struct Frame {
@@ -169,6 +175,7 @@ pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
         Key::W => Some(Shortcut::CloseTab),
         Key::P => Some(Shortcut::OpenPicker),
         Key::S => Some(Shortcut::Save),
+        Key::K => Some(Shortcut::OpenPalette),
         _ => digits
             .iter()
             .position(|digit| *digit == key)
@@ -338,6 +345,7 @@ mod tests {
         assert_eq!(shortcut(Key::Num9, CMD), Some(Shortcut::SwitchTo(9)));
         assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPicker));
         assert_eq!(shortcut(Key::S, CMD), Some(Shortcut::Save));
+        assert_eq!(shortcut(Key::K, CMD), Some(Shortcut::OpenPalette));
         assert_eq!(shortcut(Key::T, NONE), None);
         assert_eq!(shortcut(Key::T, CTRL), None);
         assert_eq!(shortcut(Key::T, CMD | SHIFT), None);

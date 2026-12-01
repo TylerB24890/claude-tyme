@@ -14,6 +14,7 @@ use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
 use crate::render::changes_panel::ChangesPanel;
+use crate::render::command_palette::CommandPalette;
 use crate::render::file_tree::{self, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
@@ -62,6 +63,7 @@ pub struct App {
     show_tree: bool,
     trees: HashMap<PathBuf, FileTree>,
     changes: ChangesPanel,
+    commands: CommandPalette,
     languages: LanguageServers,
     server_panel: ServerPanel,
     /// The message and when it appeared.
@@ -108,6 +110,7 @@ impl App {
             show_tree: false,
             trees: HashMap::new(),
             changes: ChangesPanel::default(),
+            commands: CommandPalette::default(),
             languages,
             server_panel: ServerPanel::default(),
             open_error: None,
@@ -250,6 +253,16 @@ impl App {
             }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             Shortcut::ToggleChanges => self.changes.toggle(),
+            Shortcut::OpenPalette => self.commands.open(),
+            Shortcut::Find
+            | Shortcut::GoToDefinition
+            | Shortcut::RenameSymbol
+            | Shortcut::QuickFix
+            | Shortcut::FormatDocument => {
+                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                    tab.editor_action(found);
+                }
+            }
             Shortcut::ToggleServers => self.server_panel.open = !self.server_panel.open,
             Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -599,7 +612,7 @@ impl eframe::App for App {
         }
         if let Some(closing) = self.closing {
             self.confirm_close(&ctx, closing);
-        } else if self.renaming.is_none() && !self.picker.is_open() {
+        } else if self.renaming.is_none() && !self.picker.is_open() && !self.commands.is_open() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
@@ -612,7 +625,11 @@ impl eframe::App for App {
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
-        egui::Panel::top("titlebar")
+        let has_file = self
+            .tabs
+            .get(&self.active)
+            .is_some_and(Tab::has_editable_file);
+        let chosen_action = egui::Panel::top("titlebar")
             .resizable(false)
             .exact_size(TITLEBAR_HEIGHT)
             .show_separator_line(false)
@@ -626,7 +643,12 @@ impl eframe::App for App {
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-            });
+                self.commands.show(ui, fonts.regular.clone(), has_file)
+            })
+            .inner;
+        if let Some(action) = chosen_action {
+            self.apply_shortcut(&ctx, action);
+        }
         let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
         let mut chosen = None;
         let actions = egui::Panel::left("sidebar")
@@ -716,7 +738,11 @@ impl eframe::App for App {
                 let mut close_shown = None;
                 let mut goto = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
-                    if pressed_in(panel) || self.renaming.is_some() || self.picker.is_open() {
+                    if pressed_in(panel)
+                        || self.renaming.is_some()
+                        || self.picker.is_open()
+                        || self.commands.is_open()
+                    {
                         tab.set_pane_focused(false);
                     }
                     if !tab.files().files.is_empty() {
