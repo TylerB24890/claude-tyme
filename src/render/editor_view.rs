@@ -1051,7 +1051,7 @@ fn caret_rect(
     )
 }
 
-/// One line laid out with its syntax colors, wrapped to the editor's width. egui keeps the result between frames while the line is unchanged.
+/// One line laid out with its syntax colors, wrapped to the editor's width. egui keeps the result between frames while the line is unchanged. Wrapped rows start under the line's text rather than at the margin; egui wraps every row to one width, so the whole line wraps to the width left after the indent.
 fn line_galley(ui: &egui::Ui, file: &OpenFile, layout: &Layout, line: usize) -> Arc<Galley> {
     let rope = file.doc.rope();
     let start = rope.line_to_byte(line);
@@ -1072,8 +1072,34 @@ fn line_galley(ui: &egui::Ui, file: &OpenFile, layout: &Layout, line: usize) -> 
         drawn = to;
     }
     job.append(&text[drawn..], 0.0, format(CODE));
-    job.wrap.max_width = layout.wrap_width;
-    ui.fonts_mut(|fonts| fonts.layout_job(job))
+    let indent = &text[..text.len() - text.trim_start_matches([' ', '\t']).len()];
+    let hang = if indent.is_empty() {
+        0.0
+    } else {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(indent.to_owned(), layout.font.clone(), CODE)
+                .size()
+                .x
+        })
+    };
+    let hang = if hang * 2.0 < layout.wrap_width {
+        hang
+    } else {
+        0.0
+    };
+    job.wrap.max_width = layout.wrap_width - hang;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    if hang == 0.0 || galley.rows.len() < 2 {
+        return galley;
+    }
+    let mut hung = (*galley).clone();
+    for row in hung.rows.iter_mut().skip(1) {
+        row.pos.x += hang;
+    }
+    hung.rect.max.x += hang;
+    hung.mesh_bounds.max.x += hang;
+    Arc::new(hung)
 }
 
 /// The character columns a problem covers on its line. Problems report columns in UTF-16 units; one without columns covers the line's text.
