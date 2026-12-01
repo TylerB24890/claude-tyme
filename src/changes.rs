@@ -71,7 +71,14 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
             if change.status == Status::Untracked || !has_head {
                 git_diff(root, &[empty, path])
             } else {
-                let mut args = vec!["diff", "--no-color", "HEAD", "--"];
+                let mut args = vec![
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "HEAD",
+                    "--",
+                ];
                 let path = path.to_string_lossy();
                 args.push(&path);
                 git(root, &args)
@@ -98,9 +105,12 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
 pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
     let mut entries = porcelain
         .split(|byte| *byte == 0)
-        .filter(|entry| entry.len() > 3);
+        .filter(|entry| !entry.is_empty());
     let mut changes = Vec::new();
     while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
+        }
         let code = &entry[..2];
         let label = String::from_utf8_lossy(&entry[3..]).into_owned();
         let status = match code {
@@ -172,7 +182,17 @@ fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
 fn git_diff(dir: &Path, files: &[&Path; 2]) -> Option<Vec<u8>> {
     let before = files[0].to_string_lossy();
     let after = files[1].to_string_lossy();
-    git(dir, &["diff", "--no-color", "--no-index", &before, &after])
+    git(
+        dir,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-index",
+            &before,
+            &after,
+        ],
+    )
 }
 
 fn baseline_path(session_dir: &Path, path: &Path) -> PathBuf {
@@ -346,6 +366,51 @@ mod tests {
         assert_eq!(
             diff(&source, &changes[1]).kinds,
             vec![LineKind::Hunk, LineKind::Added, LineKind::Added]
+        );
+    }
+
+    #[test]
+    fn parse_status_keeps_the_entry_after_a_short_rename_source() {
+        let porcelain = b"R  long.rs\0a.c\0 M next.rs\0";
+        let labels: Vec<String> = parse_status(porcelain, Path::new("/r"))
+            .into_iter()
+            .map(|change| change.label)
+            .collect();
+        assert_eq!(labels, ["long.rs", "next.rs"]);
+    }
+
+    #[test]
+    fn git_diff_reads_glob_characters_literally() {
+        let root = fixture("changes-git-glob");
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("[id].tsx"), "a\n").unwrap();
+        fs::write(root.join("i.tsx"), "b\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        fs::write(root.join("[id].tsx"), "A\n").unwrap();
+        fs::write(root.join("i.tsx"), "B\n").unwrap();
+        let source = Source::Git { root: root.clone() };
+        let change = list(&source)
+            .into_iter()
+            .find(|change| change.label == "[id].tsx")
+            .unwrap();
+        assert_eq!(diff(&source, &change).text, "@@ -1 +1 @@\na\nA");
+    }
+
+    #[test]
+    fn git_diff_ignores_an_external_diff_tool() {
+        let root = fixture("changes-git-external");
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        git(&root, &["config", "diff.external", "echo"]);
+        fs::write(root.join("a.txt"), "b\n").unwrap();
+        let source = Source::Git { root: root.clone() };
+        let changes = list(&source);
+        assert_eq!(
+            diff(&source, &changes[0]).kinds,
+            vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
         );
     }
 

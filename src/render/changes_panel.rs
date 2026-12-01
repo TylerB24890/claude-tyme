@@ -51,7 +51,12 @@ impl ChangesPanel {
         source: impl FnOnce() -> Source,
         shown_diff: Option<PathBuf>,
     ) -> Option<Opened> {
-        if self.open && (self.due || self.listed_for != Some(tab)) && self.listing.is_none() {
+        let wanted = self.open || shown_diff.is_some();
+        if wanted && (self.due || self.listed_for != Some(tab)) && self.listing.is_none() {
+            if self.listed_for != Some(tab) {
+                self.changes.clear();
+                self.source = None;
+            }
             self.due = false;
             self.listed_for = Some(tab);
             let source = source();
@@ -167,5 +172,46 @@ fn status_mark(status: Status) -> (&'static str, egui::Color32) {
         Status::Deleted => ("D", ERROR),
         Status::Renamed => ("R", FOLDER),
         Status::Untracked => ("U", CLAUDE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_source() -> Source {
+        Source::Git {
+            root: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn choosing_right_after_a_tab_switch_opens_nothing() {
+        let ctx = egui::Context::default();
+        let mut panel = ChangesPanel {
+            open: true,
+            changes: vec![Change {
+                path: PathBuf::from("/old/a.rs"),
+                label: "a.rs".into(),
+                status: Status::Modified,
+            }],
+            source: Some(git_source()),
+            listed_for: Some(TabId(1)),
+            ..ChangesPanel::default()
+        };
+        panel.refresh(&ctx, TabId(2), git_source, None);
+        panel.choose(&ctx, TabId(2), 0);
+        assert!(panel.diffing.is_empty());
+    }
+
+    #[test]
+    fn a_shown_diff_is_read_again_while_the_panel_is_closed() {
+        let ctx = egui::Context::default();
+        let mut panel = ChangesPanel {
+            due: true,
+            ..ChangesPanel::default()
+        };
+        panel.refresh(&ctx, TabId(1), git_source, Some(PathBuf::from("/a.rs")));
+        assert!(panel.listing.is_some());
     }
 }
