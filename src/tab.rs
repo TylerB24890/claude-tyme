@@ -67,6 +67,10 @@ pub struct Tab {
     note: Option<String>,
     /// Whether the changes panel shows everything since the branch split from the main branch, rather than uncommitted changes.
     pub branch_changes: bool,
+    /// Where Claude works when that isn't the shell's folder, such as the worktree `claude -w` makes. The tab's project follows it until the shell prompt is back.
+    claude_dir: Option<PathBuf>,
+    /// A Claude command to run once the shell shows its first prompt, for a tab opened to run one.
+    pending_claude: Option<String>,
     shell_history: History,
     claude_history: History,
     claude_history_file: PathBuf,
@@ -117,6 +121,8 @@ impl Tab {
             activity: Activity::Idle,
             note: None,
             branch_changes: false,
+            claude_dir: None,
+            pending_claude: None,
             shell_history: History::new(Vec::new()),
             claude_history: History::new(Vec::new()),
             claude_history_file: home.join(".claude/history.jsonl"),
@@ -173,10 +179,23 @@ impl Tab {
                     self.names = load_names(&self.paths.session_dir.join("names"));
                     self.tool_path = load_path(&self.paths.session_dir.join("path"));
                     self.launching = false;
+                    self.claude_dir = None;
+                    if let Some(command) = self.pending_claude.take()
+                        && self.run_shell(&command)
+                    {
+                        self.launching = true;
+                    }
                 }
                 Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
-                Signal::Claude(ClaudeSignal::SessionStart, _) => self.launching = false,
+                Signal::Claude(ClaudeSignal::SessionStart, dir) => {
+                    self.launching = false;
+                    let dir = PathBuf::from(dir);
+                    if !dir.as_os_str().is_empty() && dir != self.cwd {
+                        self.repo = repo_info(&dir);
+                        self.claude_dir = Some(dir);
+                    }
+                }
                 _ => {}
             }
             if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
@@ -190,7 +209,10 @@ impl Tab {
                 signal,
                 Signal::Prompt
                     | Signal::Cwd(_)
-                    | Signal::Claude(ClaudeSignal::Stop | ClaudeSignal::Paused, _)
+                    | Signal::Claude(
+                        ClaudeSignal::SessionStart | ClaudeSignal::Stop | ClaudeSignal::Paused,
+                        _
+                    )
             );
             self.mode = self.mode.next(&ModeEvent::Signal(signal));
         }
@@ -672,9 +694,14 @@ impl Tab {
     }
 
     pub fn project_root(&self) -> PathBuf {
-        self.repo
-            .as_ref()
-            .map_or_else(|| self.cwd.clone(), |repo| repo.root.clone())
+        match &self.repo {
+            Some(repo) => repo.root.clone(),
+            None => self.claude_dir.clone().unwrap_or_else(|| self.cwd.clone()),
+        }
+    }
+
+    pub fn launch_claude_when_ready(&mut self, command: &str) {
+        self.pending_claude = Some(command.to_owned());
     }
 
     pub fn session_dir(&self) -> &Path {

@@ -262,6 +262,23 @@ impl App {
             }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             Shortcut::ToggleChanges => self.changes.toggle(),
+            Shortcut::NewWorktreeTab => {
+                let Some(root) = self
+                    .tabs
+                    .get(&self.active)
+                    .filter(|tab| tab.in_repo())
+                    .map(Tab::project_root)
+                else {
+                    return;
+                };
+                let opener = self.active;
+                self.new_tab(ctx, root, Place::AfterTab(opener));
+                if self.active != opener
+                    && let Some(tab) = self.tabs.get_mut(&self.active)
+                {
+                    tab.launch_claude_when_ready("claude --worktree");
+                }
+            }
             Shortcut::OpenPalette => {
                 if self.commands.is_open() {
                     self.commands.close();
@@ -652,6 +669,7 @@ impl eframe::App for App {
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
+        let in_repo = self.tabs.get(&self.active).is_some_and(Tab::in_repo);
         let has_file = self
             .tabs
             .get(&self.active)
@@ -676,7 +694,7 @@ impl eframe::App for App {
                 };
                 let button = title_bar::show(ui, open, self.changes.totals(), &fonts.regular);
                 self.commands
-                    .show(ui, fonts.regular.clone(), has_file)
+                    .show(ui, fonts.regular.clone(), has_file, in_repo)
                     .or(button.map(Chosen::Action))
             })
             .inner;

@@ -3,12 +3,21 @@ use std::ops::Range;
 use crate::input::completion::{Entry, rank};
 use crate::input::routing::Shortcut;
 
+/// What has to be true for an action to be offered.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Needs {
+    Nothing,
+    /// A file shown in the editor.
+    File,
+    /// The active tab inside a git repository.
+    Repo,
+}
+
 pub struct Action {
     pub shortcut: Shortcut,
     pub label: &'static str,
     pub keys: &'static str,
-    /// Only offered while a file is shown in the editor.
-    pub needs_file: bool,
+    pub needs: Needs,
 }
 
 const fn action(shortcut: Shortcut, label: &'static str, keys: &'static str) -> Action {
@@ -16,7 +25,7 @@ const fn action(shortcut: Shortcut, label: &'static str, keys: &'static str) -> 
         shortcut,
         label,
         keys,
-        needs_file: false,
+        needs: Needs::Nothing,
     }
 }
 
@@ -25,13 +34,19 @@ const fn file_action(shortcut: Shortcut, label: &'static str, keys: &'static str
         shortcut,
         label,
         keys,
-        needs_file: true,
+        needs: Needs::File,
     }
 }
 
 pub const ACTIONS: &[Action] = &[
     action(Shortcut::NewTab, "New Tab", "⌘T"),
     action(Shortcut::CloseTab, "Close Tab", "⌘W"),
+    Action {
+        shortcut: Shortcut::NewWorktreeTab,
+        label: "New Claude Tab in Worktree",
+        keys: "",
+        needs: Needs::Repo,
+    },
     action(Shortcut::ToggleTree, "Toggle File Explorer", "⌘E"),
     action(Shortcut::ToggleChanges, "Toggle Changed Files", "⇧⌘E"),
     action(Shortcut::ToggleServers, "Language Servers", ""),
@@ -45,10 +60,18 @@ pub const ACTIONS: &[Action] = &[
 ];
 
 /// The actions offered for a query, in table order, with the matched part of each label.
-pub fn matching(query: &str, has_file: bool) -> Vec<(&'static Action, Range<usize>)> {
+pub fn matching(
+    query: &str,
+    has_file: bool,
+    in_repo: bool,
+) -> Vec<(&'static Action, Range<usize>)> {
     let offered: Vec<&Action> = ACTIONS
         .iter()
-        .filter(|action| has_file || !action.needs_file)
+        .filter(|action| match action.needs {
+            Needs::Nothing => true,
+            Needs::File => has_file,
+            Needs::Repo => in_repo,
+        })
         .collect();
     let entries: Vec<Entry> = offered
         .iter()
@@ -77,7 +100,7 @@ mod tests {
     use super::*;
 
     fn labels(query: &str, has_file: bool) -> Vec<&'static str> {
-        matching(query, has_file)
+        matching(query, has_file, true)
             .into_iter()
             .map(|(action, _)| action.label)
             .collect()
@@ -91,9 +114,21 @@ mod tests {
     }
 
     #[test]
+    fn worktree_tabs_are_offered_only_in_a_repository() {
+        let in_repo = |in_repo| {
+            matching("worktree", false, in_repo)
+                .into_iter()
+                .map(|(action, _)| action.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(in_repo(true), ["New Claude Tab in Worktree"]);
+        assert!(in_repo(false).is_empty());
+    }
+
+    #[test]
     fn a_query_matches_any_part_of_a_label_ignoring_case() {
         assert_eq!(labels("changed", false), ["Toggle Changed Files"]);
-        let (_, hit) = matching("EXPLORER", false).remove(0);
+        let (_, hit) = matching("EXPLORER", false, true).remove(0);
         assert_eq!(&"Toggle File Explorer"[hit], "Explorer");
     }
 

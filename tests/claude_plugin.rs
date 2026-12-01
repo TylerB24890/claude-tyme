@@ -76,6 +76,17 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
 }
 
 #[test]
+fn session_start_carries_the_folder_claude_works_in() {
+    let worktree = r#"{"cwd":"/Users/me/www/a-long-project-name/.claude/worktrees/bright-running-fox-with-a-longer-name"}"#;
+    assert_eq!(
+        run_signal_with("session-start", true, worktree).0,
+        sequence(
+            "session-start;/Users/me/www/a-long-project-name/.claude/worktrees/bright-running-fox-with-a-longer-name"
+        )
+    );
+}
+
+#[test]
 fn a_failure_signal_carries_its_reason() {
     let failed = r#"{"error":"rate_limit"}"#;
     assert_eq!(

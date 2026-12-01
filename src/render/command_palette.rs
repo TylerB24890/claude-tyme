@@ -57,7 +57,13 @@ impl CommandPalette {
     }
 
     /// Draws the field centred in the title bar and, while open, the matching actions and files below it.
-    pub fn show(&mut self, ui: &mut egui::Ui, font: FontId, has_file: bool) -> Option<Chosen> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        font: FontId,
+        has_file: bool,
+        in_repo: bool,
+    ) -> Option<Chosen> {
         let bar = ui.max_rect();
         let width = FIELD_WIDTH.min(bar.width() * 0.4);
         let field = egui::Rect::from_center_size(bar.center(), egui::vec2(width, FIELD_HEIGHT));
@@ -68,7 +74,7 @@ impl CommandPalette {
         if self.loading.is_some() {
             ui.ctx().request_repaint_after(LOADING_REPAINT);
         }
-        let actions = matching(&self.query, has_file);
+        let actions = matching(&self.query, has_file, in_repo);
         let files = file_matches(&self.entries, &self.query);
         let total = actions.len() + files.len();
 

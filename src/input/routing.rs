@@ -49,6 +49,7 @@ pub enum Shortcut {
     Save,
     SwitchTo(usize),
     OpenPalette,
+    NewWorktreeTab,
     Find,
     GoToDefinition,
     RenameSymbol,
