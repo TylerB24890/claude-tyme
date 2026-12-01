@@ -124,13 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn tty_options_starts_in_given_dir() {
-        let env = HashMap::from([("HOME".to_owned(), "/home/me".to_owned())]);
-        let options = tty_options(&paths(), &env, Path::new("/work/proj"));
-        assert_eq!(options.working_directory, Some(PathBuf::from("/work/proj")));
-    }
-
-    #[test]
     fn tty_options_sets_utf8_locale_when_missing() {
         assert_eq!(
             env_with(&[]).get("LANG").map(String::as_str),

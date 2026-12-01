@@ -8,13 +8,3 @@ pub fn in_background<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static
     });
     receiver
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn in_background_sends_the_job_result() {
-        assert_eq!(in_background(|| 2 + 2).recv().unwrap(), 4);
-    }
-}

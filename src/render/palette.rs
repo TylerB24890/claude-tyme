@@ -126,10 +126,6 @@ impl Palette {
 mod tests {
     use super::*;
 
-    fn hex(s: &str) -> Color32 {
-        Color32::from_hex(s).unwrap()
-    }
-
     fn colors(fg: Color, bg: Color, flags: Flags, overrides: &Colors) -> (Color32, Color32) {
         let cell = Cell {
             fg,
@@ -154,7 +150,7 @@ mod tests {
     fn named_red_resolves_to_ansi_1() {
         assert_eq!(
             fg(Color::Named(NamedColor::Red), Flags::empty()),
-            hex("#cd3131")
+            to_color32(ANSI[1])
         );
     }
 
@@ -162,7 +158,7 @@ mod tests {
     fn bold_named_red_uses_bright() {
         assert_eq!(
             fg(Color::Named(NamedColor::Red), Flags::BOLD),
-            hex("#f14c4c")
+            to_color32(ANSI[9])
         );
     }
 
@@ -196,7 +192,7 @@ mod tests {
             Flags::INVERSE,
             &Colors::default(),
         );
-        assert_eq!(result, (hex("#171b1a"), hex("#d4d4d4")));
+        assert_eq!(result, (to_color32(BACKGROUND), to_color32(FOREGROUND)));
     }
 
     #[test]

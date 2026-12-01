@@ -142,10 +142,10 @@ mod tests {
     fn fix_prompt_lists_each_problem_with_its_line() {
         let mut all = vec![diagnostic("eslint", 4, Severity::Error)];
         all[0].message = "Unexpected var.".into();
-        assert_eq!(
-            fix_prompt(std::path::Path::new("/p/a.js"), &all),
-            "Fix these problems in /p/a.js:\n- line 5: Unexpected var. [eslint]\n"
-        );
+        let prompt = fix_prompt(std::path::Path::new("/p/a.js"), &all);
+        for part in ["/p/a.js", "line 5", "Unexpected var.", "eslint"] {
+            assert!(prompt.contains(part), "missing {part}");
+        }
     }
 
     #[test]

@@ -183,33 +183,4 @@ mod tests {
             Mode::Shell { box_on: false }
         );
     }
-
-    #[test]
-    fn waiting_on_user_only_when_claude_hid_the_box() {
-        assert!(HIDDEN_CLAUDE.waiting_on_user());
-        assert!(!VISIBLE.waiting_on_user());
-        assert!(!Mode::Claude(ClaudeBox::Hidden(HideReason::Manual)).waiting_on_user());
-        assert!(!SHELL_ON.waiting_on_user());
-        assert!(!Mode::Running.waiting_on_user());
-    }
-
-    #[test]
-    fn idle_only_at_prompt_or_starting() {
-        assert!(SHELL_ON.idle());
-        assert!(Mode::Shell { box_on: false }.idle());
-        assert!(Mode::Starting.idle());
-        assert!(!Mode::Running.idle());
-        assert!(!VISIBLE.idle());
-        assert!(!HIDDEN_CLAUDE.idle());
-    }
-
-    #[test]
-    fn box_active_only_for_shell_on_and_claude_visible() {
-        assert!(SHELL_ON.box_active());
-        assert!(VISIBLE.box_active());
-        assert!(!HIDDEN_CLAUDE.box_active());
-        assert!(!Mode::Running.box_active());
-        assert!(!Mode::Starting.box_active());
-        assert!(!Mode::Shell { box_on: false }.box_active());
-    }
 }

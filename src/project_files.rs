@@ -68,9 +68,8 @@ fn walk(root: &Path, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
+    use crate::test_support::{fixture, git};
     use std::fs;
-    use std::process::Command;
 
     #[test]
     fn walk_skips_dot_folders_and_keeps_dot_files() {
@@ -97,12 +96,7 @@ mod tests {
     #[test]
     fn list_in_a_repo_skips_gitignored_files() {
         let root = fixture();
-        Command::new("git")
-            .arg("init")
-            .arg("-q")
-            .current_dir(&root)
-            .status()
-            .unwrap();
+        git(&root, &["init", "-q"]);
         fs::create_dir_all(root.join("target")).unwrap();
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::write(root.join("target/out"), "").unwrap();

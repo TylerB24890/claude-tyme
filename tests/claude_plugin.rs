@@ -49,7 +49,22 @@ fn signal_is_silent_outside_claude_tyme() {
 
 #[test]
 fn hooks_cover_every_event() {
-    let hooks = std::fs::read_to_string(plugin_dir().join("hooks/hooks.json")).unwrap();
+    let text = fs::read_to_string(plugin_dir().join("hooks/hooks.json")).unwrap();
+    let hooks: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries: Vec<(&str, &str)> = hooks["hooks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|groups| groups.as_array().unwrap())
+        .flat_map(|group| {
+            let matcher = group["matcher"].as_str().unwrap_or("");
+            group["hooks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |hook| (matcher, hook["command"].as_str().unwrap()))
+        })
+        .collect();
     for event in [
         "session-start",
         "prompt-submit",
@@ -60,13 +75,17 @@ fn hooks_cover_every_event() {
         "stop-failure",
         "idle",
     ] {
+        let wanted = format!("signal.sh\" {event}");
         assert!(
-            hooks.contains(&format!("signal.sh\\\" {event}\"")),
+            entries
+                .iter()
+                .any(|(_, command)| command.ends_with(&wanted)),
             "missing {event}"
         );
     }
-    assert!(hooks.contains("baseline.sh"));
-    assert!(hooks.contains("Edit|Write|MultiEdit"));
+    assert!(entries.iter().any(|(matcher, command)| {
+        *matcher == "Edit|Write|MultiEdit" && command.ends_with("baseline.sh\"")
+    }));
 }
 
 struct Scratch(TempDir);

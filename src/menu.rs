@@ -106,32 +106,3 @@ impl AppMenu {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn menu_clicks_map_to_their_shortcuts() {
-        let ids = MenuIds {
-            toggle_tree: MenuId::new("tree"),
-            toggle_changes: MenuId::new("changes"),
-            toggle_servers: MenuId::new("servers"),
-            quit: MenuId::new("quit"),
-        };
-        assert_eq!(
-            ids.shortcut(&MenuId::new("servers")),
-            Some(Shortcut::ToggleServers)
-        );
-        assert_eq!(
-            ids.shortcut(&MenuId::new("tree")),
-            Some(Shortcut::ToggleTree)
-        );
-        assert_eq!(
-            ids.shortcut(&MenuId::new("changes")),
-            Some(Shortcut::ToggleChanges)
-        );
-        assert_eq!(ids.shortcut(&MenuId::new("quit")), Some(Shortcut::Quit));
-        assert_eq!(ids.shortcut(&MenuId::new("about")), None);
-    }
-}

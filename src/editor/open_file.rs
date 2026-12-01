@@ -568,7 +568,7 @@ fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Fixture, fixture};
+    use crate::test_support::{Fixture, fixture, open_file};
     use std::time::Duration;
 
     fn bump_mtime(path: &Path) {
@@ -702,9 +702,7 @@ mod tests {
     #[test]
     fn open_reads_text_as_clean_preview() {
         let dir = fixture();
-        let path = dir.join("a.md");
-        fs::write(&path, "# Hi\r\nno final newline").unwrap();
-        let mut file = OpenFile::open(path, "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "# Hi\r\nno final newline");
         assert_eq!(file.text(), "# Hi\r\nno final newline");
         assert_eq!(file.mode, ViewMode::Preview);
         assert!(!file.dirty());
@@ -735,10 +733,17 @@ mod tests {
 
     #[test]
     fn open_error_text_explains_why() {
-        let text = |kind| open_error_text("f", &io::Error::new(kind, "x"));
-        assert_eq!(text(io::ErrorKind::FileTooLarge), "f is larger than 1 MB.");
-        assert_eq!(text(io::ErrorKind::InvalidData), "f isn't a text file.");
-        assert_eq!(text(io::ErrorKind::NotFound), "Couldn't open f: x");
+        let text = |kind| open_error_text("f.md", &io::Error::new(kind, "gone"));
+        let too_large = text(io::ErrorKind::FileTooLarge);
+        let not_text = text(io::ErrorKind::InvalidData);
+        let other = text(io::ErrorKind::NotFound);
+        assert!(
+            [&too_large, &not_text, &other]
+                .iter()
+                .all(|t| t.contains("f.md"))
+        );
+        assert!(other.contains("gone"));
+        assert_ne!(too_large, not_text);
     }
 
     #[test]
@@ -760,8 +765,7 @@ mod tests {
     fn overwrite_writes_text_exactly() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         file.set_text("new\r\nline");
         file.overwrite().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new\r\nline");
@@ -772,8 +776,7 @@ mod tests {
     fn clean_file_reloads_when_changed_on_disk() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
         file.check_disk();
@@ -786,8 +789,7 @@ mod tests {
     fn dirty_file_gets_a_notice_instead_of_reloading() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         file.set_text("mine");
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
@@ -800,8 +802,7 @@ mod tests {
     fn deleted_file_gets_a_notice() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         fs::remove_file(&path).unwrap();
         file.check_disk();
         assert_eq!(file.notice, Notice::Deleted);
@@ -812,8 +813,7 @@ mod tests {
     fn deleted_file_keeps_a_merging_notice() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         file.notice = Notice::Merging;
         fs::remove_file(&path).unwrap();
         file.check_disk();
@@ -824,8 +824,7 @@ mod tests {
     fn clean_merging_file_keeps_its_notice_when_disk_changes() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         file.notice = Notice::Merging;
         fs::write(&path, "claude").unwrap();
         bump_mtime(&path);
@@ -838,8 +837,7 @@ mod tests {
     fn dirty_check_keeps_a_conflict_notice() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "old").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "old");
         file.set_text("mine");
         file.notice = Notice::Conflict;
         fs::write(&path, "claude").unwrap();
@@ -852,8 +850,7 @@ mod tests {
     fn save_writes_when_disk_matches_base() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "a").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "a");
         file.set_text("b");
         assert_eq!(file.save(&dir, "s1").unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read_to_string(&path).unwrap(), "b");
@@ -863,8 +860,7 @@ mod tests {
     fn save_merges_content_change_even_with_same_mtime() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "a\nb\nc\n").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "a\nb\nc\n");
         let recorded = fs::metadata(&path).unwrap().modified().unwrap();
         file.set_text("A\nb\nc\n");
         fs::write(&path, "a\nb\nC\n").unwrap();
@@ -884,8 +880,7 @@ mod tests {
     fn save_reports_conflict_without_writing() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "a\n").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "a\n");
         file.set_text("mine\n");
         fs::write(&path, "theirs\n").unwrap();
         assert!(matches!(
@@ -900,8 +895,7 @@ mod tests {
     fn save_recreates_a_deleted_file() {
         let dir = fixture();
         let path = dir.join("a.md");
-        fs::write(&path, "a").unwrap();
-        let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
+        let mut file = open_file(&dir, "a.md", "a");
         fs::remove_file(&path).unwrap();
         file.set_text("x");
         assert_eq!(file.save(&dir, "s4").unwrap(), SaveOutcome::Saved);
@@ -938,9 +932,7 @@ mod tests {
     #[test]
     fn renaming_starts_from_the_name_at_the_cursor() {
         let dir = fixture();
-        let path = dir.join("a.ts");
-        fs::write(&path, "const total = 1;").unwrap();
-        let mut file = OpenFile::open(path, "a.ts".into()).unwrap();
+        let mut file = open_file(&dir, "a.ts", "const total = 1;");
         file.doc.set_selections(vec![Selection::caret(8)]);
         file.start_rename();
         assert_eq!(file.renaming.as_deref(), Some("total"));

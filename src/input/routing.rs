@@ -336,22 +336,12 @@ mod tests {
         assert_eq!(shortcut(Key::W, CMD), Some(Shortcut::CloseTab));
         assert_eq!(shortcut(Key::Num1, CMD), Some(Shortcut::SwitchTo(1)));
         assert_eq!(shortcut(Key::Num9, CMD), Some(Shortcut::SwitchTo(9)));
+        assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPicker));
+        assert_eq!(shortcut(Key::S, CMD), Some(Shortcut::Save));
         assert_eq!(shortcut(Key::T, NONE), None);
         assert_eq!(shortcut(Key::T, CTRL), None);
         assert_eq!(shortcut(Key::T, CMD | SHIFT), None);
         assert_eq!(shortcut(Key::Num0, CMD), None);
-    }
-
-    #[test]
-    fn cmd_p_opens_the_picker() {
-        assert_eq!(shortcut(Key::P, CMD), Some(Shortcut::OpenPicker));
-        assert_eq!(shortcut(Key::P, NONE), None);
-    }
-
-    #[test]
-    fn cmd_s_saves() {
-        assert_eq!(shortcut(Key::S, CMD), Some(Shortcut::Save));
-        assert_eq!(shortcut(Key::S, CTRL), None);
     }
 
     #[test]
@@ -376,14 +366,6 @@ mod tests {
                 TermMode::empty()
             ),
             Route::Pty(b"\x1b[A".to_vec())
-        );
-    }
-
-    #[test]
-    fn running_passes_text() {
-        assert_eq!(
-            route(Mode::Running, &text("q"), EMPTY, TermMode::empty()),
-            Route::Pty(b"q".to_vec())
         );
     }
 

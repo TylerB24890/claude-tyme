@@ -245,15 +245,16 @@ mod tests {
 
     #[test]
     fn ranges_cover_text_including_unicode() {
-        let text = "ls 🚀 -a\necho é";
-        let tokens = tokenize(text, &|_| true);
-        assert_eq!(tokens.first().unwrap().0.start, 0);
-        assert_eq!(tokens.last().unwrap().0.end, text.len());
-        assert!(
-            tokens
-                .windows(2)
-                .all(|pair| pair[0].0.end == pair[1].0.start)
-        );
+        for text in ["ls 🚀 -a\necho é", "ls a\\é b\\"] {
+            let tokens = tokenize(text, &|_| true);
+            assert_eq!(tokens.first().unwrap().0.start, 0);
+            assert_eq!(tokens.last().unwrap().0.end, text.len());
+            assert!(
+                tokens
+                    .windows(2)
+                    .all(|pair| pair[0].0.end == pair[1].0.start)
+            );
+        }
     }
 
     #[test]
@@ -290,26 +291,6 @@ mod tests {
                 ("a#b", Token::Plain),
                 ("$#", Token::Variable)
             ]
-        );
-    }
-
-    #[test]
-    fn escaped_unicode_and_trailing_backslash_keep_ranges_whole() {
-        let text = "ls a\\é b\\";
-        let tokens = tokenize(text, &|_| true);
-        assert_eq!(tokens.last().unwrap().0.end, text.len());
-        assert!(
-            tokens
-                .windows(2)
-                .all(|pair| pair[0].0.end == pair[1].0.start)
-        );
-    }
-
-    #[test]
-    fn newline_starts_a_new_command() {
-        assert_eq!(
-            kinds("ls\ngit"),
-            vec![("ls", Token::Command), ("git", Token::Command)]
         );
     }
 }

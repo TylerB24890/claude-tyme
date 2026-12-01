@@ -389,14 +389,12 @@ fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
+    use crate::test_support::{fixture, open_file};
 
     fn conflicted_file(dir: &Path, name: &str) -> OpenFile {
-        let path = dir.join(name);
-        std::fs::write(&path, "one\n").unwrap();
-        let mut file = OpenFile::open(path.clone(), name.into()).unwrap();
+        let mut file = open_file(dir, name, "one\n");
         file.set_text("mine\n");
-        std::fs::write(&path, "theirs\n").unwrap();
+        std::fs::write(dir.join(name), "theirs\n").unwrap();
         file
     }
 

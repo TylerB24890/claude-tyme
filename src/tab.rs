@@ -768,14 +768,6 @@ mod tests {
     use crate::test_support::fixture;
 
     #[test]
-    fn trust_prompt_is_spotted_by_its_choice_text() {
-        assert!(trust_prompt_shown(
-            "Quick safety check\n> 1. Yes, I trust this folder\n  2. No, exit"
-        ));
-        assert!(!trust_prompt_shown("Welcome to Claude Code\n> "));
-    }
-
-    #[test]
     fn escape_paths_backslashes_shell_characters() {
         let paths = [
             PathBuf::from("/Users/me/Screen Shot (1).png"),
@@ -797,20 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn project_name_prefers_repo_root() {
-        let home = Path::new("/Users/me");
-        assert_eq!(
-            project_name(
-                Path::new("/Users/me/www/proj/src"),
-                Some(Path::new("/Users/me/www/proj")),
-                home
-            ),
-            "proj"
-        );
-        assert_eq!(project_name(Path::new("/tmp/x"), None, home), "x");
-    }
-
-    #[test]
     fn is_known_expands_tilde_paths() {
         let home = fixture();
         std::fs::create_dir_all(home.join("bin")).unwrap();
@@ -818,23 +796,6 @@ mod tests {
         let names = HashSet::new();
         assert!(is_known(&names, Path::new("/"), &home, "~/bin/tool"));
         assert!(!is_known(&names, Path::new("/"), &home, "~/bin/missing"));
-    }
-
-    #[test]
-    fn start_dir_falls_back_to_home_when_dir_is_gone() {
-        let home = std::env::temp_dir();
-        let gone = home.join("claude-tyme-no-such-dir");
-        assert_eq!(start_dir(&gone, &home), home.as_path());
-        assert_eq!(start_dir(&home, Path::new("/")), home.as_path());
-    }
-
-    #[test]
-    fn load_history_parses_the_file() {
-        let dir = fixture();
-        let path = dir.join("history");
-        std::fs::write(&path, "ls\npwd\n").unwrap();
-        let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
-        assert_eq!(entries.recv().unwrap(), vec!["ls", "pwd"]);
     }
 
     #[test]

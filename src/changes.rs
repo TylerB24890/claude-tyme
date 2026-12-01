@@ -254,18 +254,7 @@ fn label(path: &Path, root: &Path, home: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
-
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status;
-        assert!(status.success(), "git {args:?}");
-    }
+    use crate::test_support::{fixture, git};
 
     fn change(path: &str, label: &str, status: Status) -> Change {
         Change {
@@ -319,19 +308,18 @@ mod tests {
 
     #[test]
     fn parse_diff_reports_binary() {
-        assert_eq!(
-            parse_diff("Binary files a/x and b/x differ\n"),
-            Diff {
-                text: "Binary files differ".to_owned(),
-                kinds: vec![LineKind::Context],
-            }
-        );
-    }
-
-    #[test]
-    fn parse_diff_reports_binary_after_headers() {
-        let unified = "diff --git a/x b/x\nindex 1..2 100644\nBinary files a/x and b/x differ\n";
-        assert_eq!(parse_diff(unified).text, "Binary files differ");
+        for unified in [
+            "Binary files a/x and b/x differ\n",
+            "diff --git a/x b/x\nindex 1..2 100644\nBinary files a/x and b/x differ\n",
+        ] {
+            assert_eq!(
+                parse_diff(unified),
+                Diff {
+                    text: "Binary files differ".to_owned(),
+                    kinds: vec![LineKind::Context],
+                }
+            );
+        }
     }
 
     #[test]

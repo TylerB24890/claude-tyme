@@ -274,7 +274,7 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Fixture, fixture};
+    use crate::test_support::{Fixture, fixture, open_file};
     use eframe::egui::{Context, Modifiers, Pos2, RawInput, Rect};
 
     fn frame(ctx: &Context, file: &mut OpenFile, events: Vec<egui::Event>) {
@@ -304,9 +304,7 @@ mod tests {
 
     fn open(text: &str) -> (Fixture, OpenFile) {
         let dir = fixture();
-        let path = dir.join("a.js");
-        std::fs::write(&path, text).unwrap();
-        let file = OpenFile::open(path, "a.js".into()).unwrap();
+        let file = open_file(&dir, "a.js", text);
         (dir, file)
     }
 
@@ -327,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn problems_are_drawn_and_next_jumps_to_them() {
+    fn problems_on_any_line_draw_without_panicking() {
         let (_dir, mut file) = open(&"const a = 1\n".repeat(200));
         for (line, columns) in [
             (0, None),
