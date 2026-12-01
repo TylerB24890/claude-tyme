@@ -17,7 +17,7 @@ use crate::editor::folds::can_fold;
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
 use crate::editor::suggest::is_word;
-use crate::lsp::Ask;
+use crate::language_servers::Ask;
 use crate::render::keymap;
 use crate::render::theme::{
     self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING,

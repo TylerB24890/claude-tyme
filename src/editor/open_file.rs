@@ -14,8 +14,8 @@ use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
 use super::wrap::Wrap;
-use crate::lsp::protocol::{Action, FileEdits, Location, TextEdit};
-use crate::lsp::{Answer, Ask};
+use crate::language_servers::protocol::{Action, FileEdits, Location, TextEdit};
+use crate::language_servers::{Answer, Ask};
 
 pub const MAX_OPEN_BYTES: u64 = 1024 * 1024;
 

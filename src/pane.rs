@@ -14,8 +14,8 @@ use crate::editor::format::Formatter;
 use crate::editor::lint::Linter;
 use crate::editor::merge::{self, merge_prompt, merge_succeeded};
 use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome, apply_to_disk};
+use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
-use crate::lsp::protocol::FileEdits;
 use crate::render::file_pane::{self, PaneAction};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);

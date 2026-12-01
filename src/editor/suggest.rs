@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
-use crate::lsp::protocol::Completion;
+use crate::language_servers::protocol::Completion;
 
 /// An open completion list. The server sends every candidate once, and typing narrows the list here without asking again.
 pub struct Suggestions {

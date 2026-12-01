@@ -366,8 +366,8 @@ mod tests {
 
     #[test]
     fn completions_open_narrow_and_insert() {
-        use crate::lsp::protocol::Completion;
-        use crate::lsp::{Answer, Ask};
+        use crate::language_servers::protocol::Completion;
+        use crate::language_servers::{Answer, Ask};
         let mut file = open("complete", "wp\n");
         file.triggers = Some(vec!['.']);
         let ctx = Context::default();
@@ -399,18 +399,20 @@ mod tests {
 
         frame(&ctx, &mut file, vec![press(Key::F12, Modifiers::NONE)]);
         assert_eq!(file.ask.take(), Some(Ask::Definition(11)));
-        file.answer = Some(Answer::Definition(vec![crate::lsp::protocol::Location {
-            path: file.path.clone(),
-            line: 0,
-            column: 1,
-        }]));
+        file.answer = Some(Answer::Definition(vec![
+            crate::language_servers::protocol::Location {
+                path: file.path.clone(),
+                line: 0,
+                column: 1,
+            },
+        ]));
         frame(&ctx, &mut file, Vec::new());
         assert_eq!(file.doc.primary().head, 1);
     }
 
     #[test]
     fn rename_asks_the_server_with_the_typed_name() {
-        use crate::lsp::Ask;
+        use crate::language_servers::Ask;
         let mut file = open("rename", "const total = 1;\n");
         let ctx = Context::default();
         frame(&ctx, &mut file, Vec::new());
