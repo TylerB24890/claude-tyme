@@ -13,10 +13,10 @@ pub fn command(key: Key, modifiers: Modifiers, page: usize) -> Option<Command> {
     } = modifiers;
     let page = page as isize;
     let motion = match key {
-        Key::ArrowLeft if command => Motion::LineStart,
+        Key::ArrowLeft if command => Motion::RowStart,
         Key::ArrowLeft if alt => Motion::WordLeft,
         Key::ArrowLeft => Motion::Left,
-        Key::ArrowRight if command => Motion::LineEnd,
+        Key::ArrowRight if command => Motion::RowEnd,
         Key::ArrowRight if alt => Motion::WordRight,
         Key::ArrowRight => Motion::Right,
         Key::ArrowUp if command => Motion::DocumentStart,
@@ -24,9 +24,9 @@ pub fn command(key: Key, modifiers: Modifiers, page: usize) -> Option<Command> {
         Key::ArrowDown if command => Motion::DocumentEnd,
         Key::ArrowDown => Motion::Down,
         Key::Home if command => Motion::DocumentStart,
-        Key::Home => Motion::LineStart,
+        Key::Home => Motion::RowStart,
         Key::End if command => Motion::DocumentEnd,
-        Key::End => Motion::LineEnd,
+        Key::End => Motion::RowEnd,
         Key::PageUp => Motion::Lines(-page),
         Key::PageDown => Motion::Lines(page),
         Key::A if ctrl => Motion::LineStart,
@@ -94,7 +94,7 @@ mod tests {
         );
         assert_eq!(
             key(Key::ArrowRight, Modifiers::COMMAND),
-            moved(Motion::LineEnd, false)
+            moved(Motion::RowEnd, false)
         );
         assert_eq!(
             key(Key::ArrowUp, Modifiers::COMMAND),

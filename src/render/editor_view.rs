@@ -10,7 +10,7 @@ use eframe::egui::{
 use crate::changes::LineKind;
 use crate::editor::assist::matching_bracket;
 use crate::editor::command::{
-    Command, Motion, at_column, line_column, line_len, selected_text, word_at,
+    Command, Motion, at_column, line_column, line_len, moved, selected_text, word_at,
 };
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::Selection;
@@ -18,6 +18,7 @@ use crate::editor::folds::can_fold;
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
 use crate::editor::suggest::is_word;
+use crate::editor::wrap::{RowEdge, row_edge};
 use crate::language_servers::Ask;
 use crate::render::keymap;
 use crate::render::theme::{
@@ -147,6 +148,7 @@ pub fn show(
             });
             if editable {
                 move_by_rows(ui, file, &layout);
+                move_to_row_edges(ui, file, &layout);
                 pointer(ui, file, &layout, &response);
                 hover(ui, id, file, &layout, &response);
             }
@@ -166,7 +168,13 @@ pub fn show(
             }
             rename_field(ui, id, file, &layout);
             if std::mem::take(&mut file.reveal) {
-                let caret = caret_rect(ui, file, &layout, file.doc.primary().head);
+                let caret = caret_rect(
+                    ui,
+                    file,
+                    &layout,
+                    file.doc.primary().head,
+                    file.doc.primary().after_wrap,
+                );
                 ui.scroll_to_rect(caret.expand2(egui::vec2(0.0, row_height)), None);
             }
             response
@@ -198,15 +206,15 @@ fn move_by_rows(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout) {
             .selections()
             .iter()
             .map(|selection| {
-                let caret = caret_rect(ui, file, layout, selection.head);
+                let caret = caret_rect(ui, file, layout, selection.head, selection.after_wrap);
                 let goal = selection
                     .goal
                     .unwrap_or((caret.left() - layout.text_left()).max(0.0) as usize);
                 let y = caret.center().y + rows as f32 * layout.row_height;
-                let head = if y < first {
-                    0
+                let (head, after_wrap) = if y < first {
+                    (0, false)
                 } else if y >= last {
-                    file.doc.rope().len_chars()
+                    (file.doc.rope().len_chars(), false)
                 } else {
                     index_near(
                         ui,
@@ -219,6 +227,52 @@ fn move_by_rows(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout) {
                     anchor: if extend { selection.anchor } else { head },
                     head,
                     goal: Some(goal),
+                    after_wrap,
+                }
+            })
+            .collect();
+        file.doc.set_selections(moved);
+    }
+}
+
+/// Home and End on a wrapped line stop at the ends of the screen row; on its first and last rows they act on the whole line.
+fn move_to_row_edges(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout) {
+    for (edge, extend) in std::mem::take(&mut file.edges) {
+        let rope = file.doc.rope();
+        let moved = file
+            .doc
+            .selections()
+            .iter()
+            .map(|selection| {
+                let (line, column) = line_column(rope, selection.head);
+                let galley = line_galley(ui, file, layout, line);
+                let mut start = 0;
+                let rows: Vec<Range<usize>> = galley
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let range = start..start + row.char_count_excluding_newline().0;
+                        start += row.char_count_including_newline().0;
+                        range
+                    })
+                    .collect();
+                match row_edge(&rows, column, selection.after_wrap, edge) {
+                    Some((column, after_wrap)) => {
+                        let head = rope.line_to_char(line) + column;
+                        Selection {
+                            anchor: if extend { selection.anchor } else { head },
+                            head,
+                            goal: None,
+                            after_wrap,
+                        }
+                    }
+                    None => {
+                        let motion = match edge {
+                            RowEdge::Start => Motion::LineStart,
+                            RowEdge::End => Motion::LineEnd,
+                        };
+                        moved(rope, selection, motion, extend)
+                    }
                 }
             })
             .collect();
@@ -273,19 +327,24 @@ fn keyboard(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, page: usize) {
                 {
                     file.find = None;
                 } else if let Some(command) = keymap::command(key, modifiers, page) {
-                    let rows = match command {
-                        Command::Move(Motion::Up, _) => Some(-1),
-                        Command::Move(Motion::Down, _) => Some(1),
-                        Command::Move(Motion::Lines(lines), _) => Some(lines),
-                        _ => None,
-                    };
-                    match (rows, &command) {
-                        (Some(rows), Command::Move(_, extend)) => {
-                            file.vertical.push((rows, *extend));
-                            file.reveal = true;
+                    match command {
+                        Command::Move(Motion::Up, extend) => file.vertical.push((-1, extend)),
+                        Command::Move(Motion::Down, extend) => file.vertical.push((1, extend)),
+                        Command::Move(Motion::Lines(lines), extend) => {
+                            file.vertical.push((lines, extend))
                         }
-                        _ => file.run(command),
+                        Command::Move(Motion::RowStart, extend) => {
+                            file.edges.push((RowEdge::Start, extend))
+                        }
+                        Command::Move(Motion::RowEnd, extend) => {
+                            file.edges.push((RowEdge::End, extend))
+                        }
+                        command => {
+                            file.run(command);
+                            continue;
+                        }
                     }
+                    file.reveal = true;
                 }
             }
             _ => {}
@@ -370,7 +429,15 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
         }
         return;
     }
-    let at = index_near(ui, file, layout, position);
+    let (at, after_wrap) = index_near(ui, file, layout, position);
+    let caret = Selection {
+        after_wrap,
+        ..Selection::caret(at)
+    };
+    let to = |anchor| Selection {
+        after_wrap,
+        ..Selection::new(anchor, at)
+    };
     let modifiers = ui.input(|input| input.modifiers);
     let mut selections = file.doc.selections().to_vec();
     if response.triple_clicked() {
@@ -387,23 +454,23 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
             return;
         }
         response.request_focus();
-        selections = vec![Selection::caret(at)];
+        selections = vec![caret];
     } else if pressed {
         response.request_focus();
         if modifiers.command {
-            selections = vec![Selection::caret(at)];
+            selections = vec![caret];
             file.ask = Some(Ask::Definition(at));
         } else if modifiers.alt {
-            selections.push(Selection::caret(at));
+            selections.push(caret);
         } else if modifiers.shift {
             let anchor = file.doc.primary().anchor;
-            selections = vec![Selection::new(anchor, at)];
+            selections = vec![to(anchor)];
         } else {
-            selections = vec![Selection::caret(at)];
+            selections = vec![caret];
         }
     } else if response.dragged() {
         let anchor = selections.remove(file.doc.primary_index()).anchor;
-        selections.push(Selection::new(anchor, at));
+        selections.push(to(anchor));
         file.reveal = true;
     } else {
         return;
@@ -412,26 +479,29 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
 }
 
 /// The character nearest a point, as a click or a move up or down wants it.
-fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> usize {
-    let (line, column, _) = nearest(ui, file, layout, position);
-    at_column(file.doc.rope(), line, column)
+/// The character nearest a point, and whether it sits at the start of a wrapped row rather than the end of the one before.
+fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> (usize, bool) {
+    let (line, cursor, _) = nearest(ui, file, layout, position);
+    (
+        at_column(file.doc.rope(), line, cursor.index.0),
+        cursor.prefer_next_row,
+    )
 }
 
-/// The line under a point, the column the point is nearest on it, and the line's layout.
+/// The line under a point, the cursor the point is nearest on it, and the line's layout.
 fn nearest(
     ui: &egui::Ui,
     file: &OpenFile,
     layout: &Layout,
     position: Pos2,
-) -> (usize, usize, Arc<Galley>) {
+) -> (usize, CCursor, Arc<Galley>) {
     let line = layout.line_at(position.y);
     let galley = line_galley(ui, file, layout, line);
     let within = egui::vec2(
         position.x - layout.text_left(),
         position.y - layout.line_top(line),
     );
-    let column = galley.cursor_from_pos(within).index.0;
-    (line, column, galley)
+    (line, galley.cursor_from_pos(within), galley)
 }
 
 /// The character a point is actually over, or None in the gutter, in the margin, or past the end of a line.
@@ -439,7 +509,8 @@ fn index_at(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> 
     if position.x < layout.gutter_right() {
         return None;
     }
-    let (line, column, galley) = nearest(ui, file, layout, position);
+    let (line, cursor, galley) = nearest(ui, file, layout, position);
+    let column = cursor.index.0;
     let column = column.min(line_len(file.doc.rope(), line));
     let origin = egui::pos2(layout.text_left(), layout.line_top(line));
     let over = |rect: &Rect| rect.contains(position);
@@ -543,7 +614,7 @@ fn suggestions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout) ->
     let matching = list.matching(file.doc.rope(), head)?;
     let selected = list.selected.min(matching.len() - 1);
     let first = selected.saturating_sub(SUGGESTION_ROWS - 1);
-    let caret = caret_rect(ui, file, layout, head);
+    let caret = caret_rect(ui, file, layout, head, file.doc.primary().after_wrap);
     let mut clicked = None;
     popup(ui, id.with("suggestions"), caret.left_bottom(), |ui| {
         ui.set_width(SUGGESTION_WIDTH);
@@ -615,7 +686,13 @@ fn menu(ui: &mut egui::Ui, file: &mut OpenFile) {
 /// Draws the list of things the server offered to do at the cursor. Returns the index of one that was clicked.
 fn offered_actions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout) -> Option<usize> {
     let (offered, selected) = file.actions.as_ref()?;
-    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let caret = caret_rect(
+        ui,
+        file,
+        layout,
+        file.doc.primary().head,
+        file.doc.primary().after_wrap,
+    );
     let mut clicked = None;
     popup(ui, id.with("actions"), caret.left_bottom(), |ui| {
         for (index, action) in offered.iter().enumerate() {
@@ -635,7 +712,13 @@ fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layou
     if file.renaming.is_none() {
         return;
     }
-    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let caret = caret_rect(
+        ui,
+        file,
+        layout,
+        file.doc.primary().head,
+        file.doc.primary().after_wrap,
+    );
     let Some(name) = &mut file.renaming else {
         return;
     };
@@ -783,7 +866,11 @@ fn paint(
             if rope.char_to_line(head) != line {
                 continue;
             }
-            let at = point(head - start);
+            let cursor = CCursor {
+                index: (head - start).min(len).into(),
+                prefer_next_row: selection.after_wrap,
+            };
+            let at = origin + galley.pos_from_cursor(cursor).min.to_vec2();
             let caret =
                 |at: Pos2| Rect::from_min_size(at, egui::vec2(CARET_WIDTH, layout.row_height));
             if *selection == primary && !file.composing.is_empty() {
@@ -873,7 +960,13 @@ fn diff_kind(file: &OpenFile, line: usize) -> Option<LineKind> {
 
 /// Tells the input method where the cursor is, so its candidate window opens beside it.
 fn place_ime(ui: &egui::Ui, file: &OpenFile, layout: &Layout) {
-    let caret = caret_rect(ui, file, layout, file.doc.primary().head);
+    let caret = caret_rect(
+        ui,
+        file,
+        layout,
+        file.doc.primary().head,
+        file.doc.primary().after_wrap,
+    );
     let rect = ui.clip_rect();
     ui.output_mut(|output| {
         output.ime = Some(egui::output::IMEOutput {
@@ -937,10 +1030,20 @@ fn bracket_pair(ui: &egui::Ui, id: egui::Id, file: &OpenFile) -> Option<(usize, 
     pair
 }
 
-fn caret_rect(ui: &egui::Ui, file: &OpenFile, layout: &Layout, at: usize) -> Rect {
+fn caret_rect(
+    ui: &egui::Ui,
+    file: &OpenFile,
+    layout: &Layout,
+    at: usize,
+    after_wrap: bool,
+) -> Rect {
     let (line, column) = line_column(file.doc.rope(), at);
     let galley = line_galley(ui, file, layout, line);
-    let within = galley.pos_from_cursor(CCursor::new(column)).min;
+    let cursor = CCursor {
+        index: column.into(),
+        prefer_next_row: after_wrap,
+    };
+    let within = galley.pos_from_cursor(cursor).min;
     let origin = egui::pos2(layout.text_left(), layout.line_top(line));
     Rect::from_min_size(
         origin + within.to_vec2(),

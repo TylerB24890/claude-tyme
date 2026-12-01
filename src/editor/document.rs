@@ -21,6 +21,8 @@ pub struct Selection {
     pub head: usize,
     /// The column vertical movement aims for, kept while moving through shorter lines.
     pub goal: Option<usize>,
+    /// A wrap boundary is both the end of one screen row and the start of the next; set when the caret is at the start of the next.
+    pub after_wrap: bool,
 }
 
 impl Selection {
@@ -33,6 +35,7 @@ impl Selection {
             anchor,
             head,
             goal: None,
+            after_wrap: false,
         }
     }
 

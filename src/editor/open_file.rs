@@ -13,7 +13,7 @@ use super::folds::Folds;
 use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
-use super::wrap::Wrap;
+use super::wrap::{RowEdge, Wrap};
 use crate::changes::{Diff, LineKind};
 use crate::language_servers::protocol::{Action, FileEdits, Location, TextEdit};
 use crate::language_servers::{Answer, Ask};
@@ -52,6 +52,8 @@ pub struct OpenFile {
     pub wrap: Wrap,
     /// Moves up or down by screen rows, waiting for the editor to carry them out, since only it knows where lines wrap. The flag extends the selection.
     pub vertical: Vec<(isize, bool)>,
+    /// Moves to the start or end of the caret's screen row, waiting for the editor for the same reason. The flag extends the selection.
+    pub edges: Vec<(RowEdge, bool)>,
     pub find: Option<Find>,
     /// Set when the cursor moved, so the editor scrolls it into view on the next frame.
     pub reveal: bool,
@@ -121,6 +123,7 @@ impl OpenFile {
             folds: Folds::default(),
             wrap: Wrap::default(),
             vertical: Vec::new(),
+            edges: Vec::new(),
             find: None,
             reveal: false,
             composing: String::new(),
@@ -157,6 +160,7 @@ impl OpenFile {
             folds: Folds::default(),
             wrap: Wrap::default(),
             vertical: Vec::new(),
+            edges: Vec::new(),
             find: None,
             reveal: false,
             composing: String::new(),

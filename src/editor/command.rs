@@ -17,6 +17,9 @@ pub enum Motion {
     WordRight,
     LineStart,
     LineEnd,
+    /// The ends of the caret's screen row. Only the editor knows where lines wrap, so it carries these out; elsewhere they act as the line's ends.
+    RowStart,
+    RowEnd,
     DocumentStart,
     DocumentEnd,
     /// Up or down by this many lines.
@@ -221,7 +224,7 @@ fn replace_selections(
     document.edit(kind, edits, After::Carets)
 }
 
-fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Selection {
+pub(crate) fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Selection {
     let head = selection.head;
     let (line, column) = line_column(rope, head);
     let collapse = !extend && !selection.is_empty();
@@ -254,13 +257,13 @@ fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Se
             }
             word_at(rope, at).end
         }
-        Motion::LineStart => {
+        Motion::LineStart | Motion::RowStart => {
             let text = rope.line(line);
             let indent = text.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
             let first = if column == indent { 0 } else { indent };
             rope.line_to_char(line) + first
         }
-        Motion::LineEnd => rope.line_to_char(line) + line_len(rope, line),
+        Motion::LineEnd | Motion::RowEnd => rope.line_to_char(line) + line_len(rope, line),
         Motion::DocumentStart => 0,
         Motion::DocumentEnd => rope.len_chars(),
     };
@@ -268,6 +271,7 @@ fn moved(rope: &Rope, selection: &Selection, motion: Motion, extend: bool) -> Se
         anchor: if extend { selection.anchor } else { to },
         head: to,
         goal,
+        after_wrap: false,
     }
 }
 

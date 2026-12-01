@@ -87,9 +87,72 @@ fn estimate(chars: impl Iterator<Item = char>, columns: usize) -> u16 {
         .clamp(1, (MEASURED - 1) as usize) as u16
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowEdge {
+    Start,
+    End,
+}
+
+/// The screen row a caret is on. A wrap boundary is the end of one row and the start of the next; `after_wrap` picks the next.
+pub fn row_of(rows: &[Range<usize>], column: usize, after_wrap: bool) -> usize {
+    let last = rows.len().saturating_sub(1);
+    for (row, range) in rows.iter().enumerate() {
+        if column < range.end || row == last {
+            return row;
+        }
+        if column == range.end {
+            return if after_wrap { row + 1 } else { row };
+        }
+    }
+    last
+}
+
+/// Where Home or End lands on the caret's screen row, and whether it sits after the wrap. None on the first row for Home and the last row for End, where the whole line's own motion applies.
+pub fn row_edge(
+    rows: &[Range<usize>],
+    column: usize,
+    after_wrap: bool,
+    edge: RowEdge,
+) -> Option<(usize, bool)> {
+    let row = row_of(rows, column, after_wrap);
+    match edge {
+        RowEdge::Start if row > 0 => Some((rows[row].start, true)),
+        RowEdge::End if row + 1 < rows.len() => Some((rows[row].end, false)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROWS: [Range<usize>; 3] = [0..10, 10..20, 20..25];
+
+    #[test]
+    fn a_wrap_boundary_belongs_to_the_row_it_was_placed_on() {
+        assert_eq!(row_of(&ROWS, 5, false), 0);
+        assert_eq!(row_of(&ROWS, 10, false), 0);
+        assert_eq!(row_of(&ROWS, 10, true), 1);
+        assert_eq!(row_of(&ROWS, 25, false), 2);
+    }
+
+    #[test]
+    fn home_and_end_stop_at_the_screen_row_edges() {
+        assert_eq!(row_edge(&ROWS, 15, false, RowEdge::Start), Some((10, true)));
+        assert_eq!(row_edge(&ROWS, 15, false, RowEdge::End), Some((20, false)));
+        assert_eq!(row_edge(&ROWS, 10, true, RowEdge::End), Some((20, false)));
+        assert_eq!(row_edge(&ROWS, 10, false, RowEdge::End), Some((10, false)));
+    }
+
+    #[test]
+    fn the_first_and_last_rows_leave_home_and_end_to_the_line() {
+        assert_eq!(row_edge(&ROWS, 5, false, RowEdge::Start), None);
+        assert_eq!(row_edge(&ROWS, 22, false, RowEdge::End), None);
+        assert_eq!(
+            row_edge(std::slice::from_ref(&(0..8)), 3, false, RowEdge::End),
+            None
+        );
+    }
 
     fn wrap(text: &str, columns: usize) -> (Rope, Wrap) {
         let rope = Rope::from_str(text);
