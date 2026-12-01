@@ -84,10 +84,9 @@ fn accepts(tool: Tool, code: Option<i32>, input: &str, output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
+    use crate::test_support::{Fixture, fixture};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
     fn tool(dir: &Path, program: &str, script: &str) {
         let path = dir.join(program);
@@ -96,8 +95,8 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn project(name: &str) -> PathBuf {
-        let dir = fixture(name);
+    fn project() -> Fixture {
+        let dir = fixture();
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
         dir
@@ -105,7 +104,7 @@ mod tests {
 
     #[test]
     fn prettier_needs_the_tool_and_a_config() {
-        let dir = project("format-prettier");
+        let dir = project();
         let file = dir.join("src/a.ts");
         assert!(Formatter::find(&file, None).is_none());
         tool(&dir, "node_modules/.bin/prettier", "tr a-z A-Z");
@@ -119,7 +118,7 @@ mod tests {
 
     #[test]
     fn the_search_stops_at_the_repository_root() {
-        let outer = fixture("format-outer");
+        let outer = fixture();
         fs::write(outer.join(".prettierrc"), "{}").unwrap();
         tool(&outer, "node_modules/.bin/prettier", "cat");
         let inner = outer.join("repo");
@@ -130,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_failing_formatter_reports_its_first_error_line() {
-        let dir = project("format-fails");
+        let dir = project();
         fs::write(dir.join(".prettierrc"), "{}").unwrap();
         tool(
             &dir,
@@ -143,7 +142,7 @@ mod tests {
 
     #[test]
     fn phpcbf_output_counts_only_when_it_looks_like_the_file() {
-        let dir = project("format-phpcbf");
+        let dir = project();
         fs::write(dir.join("phpcs.xml.dist"), "").unwrap();
         tool(&dir, "vendor/bin/phpcbf", "tr a-z A-Z; exit 1");
         let file = dir.join("src/a.php");

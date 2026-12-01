@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn is_known_expands_tilde_paths() {
-        let home = fixture("known");
+        let home = fixture();
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("bin/tool"), "").unwrap();
         let names = HashSet::new();
@@ -830,7 +830,8 @@ mod tests {
 
     #[test]
     fn load_history_parses_the_file() {
-        let path = fixture("hist").join("history");
+        let dir = fixture();
+        let path = dir.join("history");
         std::fs::write(&path, "ls\npwd\n").unwrap();
         let entries = load_history(path, |bytes| parse_zsh_history(&bytes));
         assert_eq!(entries.recv().unwrap(), vec!["ls", "pwd"]);

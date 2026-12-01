@@ -655,7 +655,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
 
     #[test]
     fn an_open_file_gets_the_servers_problems() {
-        let dir = fixture("lsp-problems");
+        let dir = fixture();
         let mut servers = servers(&dir, fake_server);
         let mut files = vec![open(&dir, "a.ts"), open(&dir, "notes.txt")];
         frames(&mut servers, &mut files, |files| {
@@ -671,7 +671,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
         assert_eq!(listed.len(), 1);
         assert_eq!(
             (listed[0].kind, listed[0].root.as_path()),
-            (Kind::TypeScript, dir.as_path())
+            (Kind::TypeScript, &*dir)
         );
         assert_eq!(listed[0].state, "Running, 1 file open");
         assert!(listed[0].pid.is_some());
@@ -719,7 +719,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
 
     #[test]
     fn questions_are_answered_after_the_latest_text_is_sent() {
-        let dir = fixture("lsp-questions");
+        let dir = fixture();
         let mut servers = servers(&dir, fake_server);
         let mut files = vec![open(&dir, "a.ts")];
         frames(&mut servers, &mut files, |files| {
@@ -795,7 +795,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
 
     #[test]
     fn a_failed_install_shows_as_a_problem_once() {
-        let dir = fixture("lsp-install-fails");
+        let dir = fixture();
         let mut servers = servers(&dir, |_, _| Err("no network".into()));
         let mut files = vec![open(&dir, "a.php")];
         files[0].ask = Some(Ask::Hover(0));
@@ -823,7 +823,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
 
     #[test]
     fn the_project_root_is_the_repository_or_the_files_folder() {
-        let dir = fixture("lsp-root");
+        let dir = fixture();
         fs::create_dir_all(dir.join("repo/.git")).unwrap();
         fs::create_dir_all(dir.join("repo/src/deep")).unwrap();
         assert_eq!(
@@ -836,7 +836,7 @@ while (sysread(STDIN, my $chunk, 65536)) {
 
     #[test]
     fn a_php_server_is_told_about_packages_nested_in_the_project() {
-        let dir = fixture("lsp-nested-packages");
+        let dir = fixture();
         fs::create_dir_all(dir.join(".git")).unwrap();
         for part in ["themes/a", "plugins/b"] {
             fs::create_dir_all(dir.join(part).join("vendor")).unwrap();

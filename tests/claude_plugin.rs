@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use tempfile::TempDir;
+
 fn plugin_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("claude-plugin/plugins/claude-tyme")
 }
@@ -67,32 +69,22 @@ fn hooks_cover_every_event() {
     assert!(hooks.contains("Edit|Write|MultiEdit"));
 }
 
-struct Scratch(PathBuf);
+struct Scratch(TempDir);
 
 impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("claude-tyme-plugin-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("session")).unwrap();
-        fs::create_dir_all(root.join("work")).unwrap();
-        Scratch(root)
+    fn new() -> Scratch {
+        let temp = TempDir::with_prefix("claude-tyme-").unwrap();
+        fs::create_dir_all(temp.path().join("session")).unwrap();
+        fs::create_dir_all(temp.path().join("work")).unwrap();
+        Scratch(temp)
     }
 
     fn session(&self) -> PathBuf {
-        self.0.join("session")
+        self.0.path().canonicalize().unwrap().join("session")
     }
 
     fn work(&self) -> PathBuf {
-        self.0.join("work")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path().canonicalize().unwrap().join("work")
     }
 }
 
@@ -125,7 +117,7 @@ fn baseline_of(session_dir: &Path, path: &Path) -> PathBuf {
 
 #[test]
 fn baseline_copies_the_file_before_the_first_edit_only() {
-    let scratch = Scratch::new("first-edit");
+    let scratch = Scratch::new();
     let file = scratch.work().join("a b.txt");
     fs::write(&file, "one").unwrap();
     run_baseline(&file, Some(&scratch.session()));
@@ -139,7 +131,7 @@ fn baseline_copies_the_file_before_the_first_edit_only() {
 
 #[test]
 fn baseline_records_a_new_file_as_created() {
-    let scratch = Scratch::new("created");
+    let scratch = Scratch::new();
     let file = scratch.work().join("new/b.txt");
     run_baseline(&file, Some(&scratch.session()));
     assert_eq!(
@@ -156,7 +148,7 @@ fn baseline_records_a_new_file_as_created() {
 
 #[test]
 fn baseline_skips_files_in_a_git_repo() {
-    let scratch = Scratch::new("repo");
+    let scratch = Scratch::new();
     let status = Command::new("git")
         .args(["init", "-q"])
         .current_dir(scratch.work())
@@ -169,7 +161,7 @@ fn baseline_skips_files_in_a_git_repo() {
 
 #[test]
 fn baseline_is_silent_outside_claude_tyme() {
-    let scratch = Scratch::new("outside");
+    let scratch = Scratch::new();
     let file = scratch.work().join("d.txt");
     fs::write(&file, "x").unwrap();
     run_baseline(&file, None);

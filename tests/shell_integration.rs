@@ -9,6 +9,7 @@ use claude_tyme::input::highlight::load_names;
 use claude_tyme::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
 use claude_tyme::terminal::session::{GridSize, Session};
 use claude_tyme::terminal::signals::Signal;
+use tempfile::TempDir;
 
 use common::{screen_text, wait_until};
 
@@ -17,14 +18,13 @@ struct TestShell {
     paths: ShellPaths,
     home: PathBuf,
     seen: Vec<Signal>,
+    _root: TempDir,
 }
 
 impl TestShell {
-    fn start(name: &str, zshenv: &str) -> TestShell {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("claude-tyme-test-{name}-{}", std::process::id()));
+    fn start(zshenv: &str) -> TestShell {
+        let temp = TempDir::with_prefix("claude-tyme-").unwrap();
+        let root = temp.path().canonicalize().unwrap();
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(".zshrc"), "").unwrap();
@@ -55,6 +55,7 @@ impl TestShell {
             paths,
             home,
             seen: Vec::new(),
+            _root: temp,
         };
         shell.wait_for(|s| *s == Signal::Prompt);
         shell
@@ -87,41 +88,41 @@ impl TestShell {
 
 #[test]
 fn prompt_and_cwd_signals_arrive() {
-    let shell = TestShell::start("cwd", "");
+    let shell = TestShell::start("");
     assert!(shell.seen.contains(&Signal::Cwd(shell.home.clone())));
 }
 
 #[test]
 fn user_zshenv_still_loads() {
-    let shell = TestShell::start("zshenv", "export TYME_TEST=loaded\n");
+    let shell = TestShell::start("export TYME_TEST=loaded\n");
     shell.submit("echo \"[$TYME_TEST]\"");
     shell.wait_for_screen("[loaded]");
 }
 
 #[test]
 fn exec_reports_first_word_after_assignments() {
-    let mut shell = TestShell::start("exec", "");
+    let mut shell = TestShell::start("");
     shell.submit("FOO=1 echo hi");
     shell.wait_for(|s| *s == Signal::Exec("echo".into()));
 }
 
 #[test]
 fn submit_is_acknowledged() {
-    let mut shell = TestShell::start("ack", "");
+    let mut shell = TestShell::start("");
     shell.submit("true");
     shell.wait_for(|s| *s == Signal::Submitted);
 }
 
 #[test]
 fn submit_preserves_unicode() {
-    let shell = TestShell::start("unicode", "");
+    let shell = TestShell::start("");
     shell.submit("echo héllo 🚀");
     shell.wait_for_screen("\nhéllo 🚀");
 }
 
 #[test]
 fn submit_multiline_command_runs_once() {
-    let mut shell = TestShell::start("multiline", "");
+    let mut shell = TestShell::start("");
     shell.submit("echo one\necho two");
     shell.wait_for_screen("\ntwo");
     shell.wait_for(|s| *s == Signal::Prompt);
@@ -133,7 +134,7 @@ fn submit_multiline_command_runs_once() {
 
 #[test]
 fn unclosed_quote_continues_on_the_next_submit() {
-    let mut shell = TestShell::start("unclosed", "");
+    let mut shell = TestShell::start("");
     shell.submit("echo \"abc");
     shell.wait_for(|s| *s == Signal::Submitted);
     shell.submit("def\"");
@@ -145,7 +146,7 @@ fn unclosed_quote_continues_on_the_next_submit() {
 
 #[test]
 fn submit_replaces_typed_ahead_text() {
-    let shell = TestShell::start("typeahead", "");
+    let shell = TestShell::start("");
     shell.session.write(b"garbage".to_vec());
     shell.submit("echo clean");
     shell.wait_for_screen("\nclean");
@@ -154,7 +155,7 @@ fn submit_replaces_typed_ahead_text() {
 
 #[test]
 fn path_file_holds_the_shell_path() {
-    let shell = TestShell::start("path", "");
+    let shell = TestShell::start("");
     let path = std::fs::read_to_string(shell.paths.session_dir.join("path")).unwrap();
     assert!(path.split(':').any(|dir| dir == "/bin"));
     assert!(path.ends_with('\n') && path.lines().count() == 1);
@@ -162,7 +163,7 @@ fn path_file_holds_the_shell_path() {
 
 #[test]
 fn names_file_lists_builtins_and_commands() {
-    let shell = TestShell::start("names", "");
+    let shell = TestShell::start("");
     let names = load_names(&shell.paths.session_dir.join("names"));
     assert!(names.contains("cd"));
     assert!(names.contains("ls"));

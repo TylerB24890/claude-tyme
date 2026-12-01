@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn fetch_keeps_a_download_that_matches_its_checksum() {
-        let dir = fixture("lsp-fetch");
+        let dir = fixture();
         fs::write(dir.join("source"), "hello").unwrap();
         let url = file_uri(&dir.join("source"));
         let file = dir.join("server.tgz");
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn fetch_discards_a_download_with_the_wrong_checksum() {
-        let dir = fixture("lsp-fetch-wrong");
+        let dir = fixture();
         fs::write(dir.join("source"), "tampered").unwrap();
         let url = file_uri(&dir.join("source"));
         let file = dir.join("server.tgz");
@@ -149,14 +149,14 @@ mod tests {
 
     #[test]
     fn fetch_reports_a_missing_download() {
-        let dir = fixture("lsp-fetch-missing");
+        let dir = fixture();
         let url = file_uri(&dir.join("nothing"));
         assert!(fetch(&url, &dir.join("server.tgz"), HELLO_SHA512).is_err());
     }
 
     #[test]
     fn unpack_replaces_a_leftover_partial_folder() {
-        let dir = fixture("lsp-unpack");
+        let dir = fixture();
         fs::create_dir_all(dir.join("package/lib")).unwrap();
         fs::write(dir.join("package/lib/tsc"), "binary").unwrap();
         let archive = dir.join("a.tgz");
@@ -164,7 +164,7 @@ mod tests {
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
-            .arg(&dir)
+            .arg(&*dir)
             .arg("package"))
         .unwrap();
         let home = dir.join("typescript");

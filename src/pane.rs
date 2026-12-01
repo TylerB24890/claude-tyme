@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn save_file_keeps_backups_on_each_file() {
-        let dir = fixture("save-conflict");
+        let dir = fixture();
         let mut a = conflicted_file(&dir, "a.md");
         let mut b = conflicted_file(&dir, "b.md");
         save_file(&mut a, &dir, "merge-1");
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn save_file_does_nothing_while_merging() {
-        let dir = fixture("save-merging");
+        let dir = fixture();
         let mut file = conflicted_file(&dir, "a.md");
         file.notice = Notice::Merging;
         save_file(&mut file, &dir, "merge-1");
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn save_file_reports_a_write_error() {
-        let dir = fixture("save-error");
+        let dir = fixture();
         let path = dir.join("gone/a.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "one\n").unwrap();
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn merge_prompt_for_backs_up_the_current_text() {
-        let dir = fixture("merge-prompt");
+        let dir = fixture();
         let mut file = conflicted_file(&dir, "a.md");
         save_file(&mut file, &dir, "merge-1");
         file.set_text("mine, then more\n");
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn merge_prompt_for_reports_a_backup_write_error() {
-        let dir = fixture("merge-prompt-error");
+        let dir = fixture();
         let mut file = conflicted_file(&dir, "a.md");
         save_file(&mut file, &dir, "merge-1");
         std::fs::remove_file(&file.pending.as_ref().unwrap().mine).unwrap();
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn merging_file_ignores_files_not_merging() {
-        let dir = fixture("merging-file");
+        let dir = fixture();
         let mut files = vec![conflicted_file(&dir, "a.md")];
         let path = files[0].path.clone();
         assert!(merging_file(&mut files, &path).is_none());

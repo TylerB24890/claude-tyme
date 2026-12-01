@@ -568,7 +568,7 @@ fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
+    use crate::test_support::{Fixture, fixture};
     use std::time::Duration;
 
     fn bump_mtime(path: &Path) {
@@ -581,15 +581,15 @@ mod tests {
             .unwrap();
     }
 
-    fn open_files(name: &str, names: &[&str]) -> OpenFiles {
-        let dir = fixture(name);
+    fn open_files(names: &[&str]) -> (Fixture, OpenFiles) {
+        let dir = fixture();
         let mut files = OpenFiles::default();
         for file in names {
             let path = dir.join(file);
             fs::write(&path, file).unwrap();
             files.open(path, (*file).into(), false).unwrap();
         }
-        files
+        (dir, files)
     }
 
     fn diff_of(text: &str) -> Diff {
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_diff_view_never_matches_the_real_file() {
-        let mut files = open_files("open-files-diff-real", &["a.rs"]);
+        let (_dir, mut files) = open_files(&["a.rs"]);
         let path = files.files[0].path.clone();
         files.open_diff(path.clone(), "a.rs".into(), diff_of("x"));
         assert_eq!(files.files.len(), 2);
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn opening_twice_shows_the_existing_file() {
-        let mut files = open_files("open-files-twice", &["a.md", "b.md"]);
+        let (_dir, mut files) = open_files(&["a.md", "b.md"]);
         let path = files.files[0].path.clone();
         files.open(path, "a.md".into(), false).unwrap();
         assert_eq!(files.files.len(), 2);
@@ -638,8 +638,8 @@ mod tests {
 
     #[test]
     fn a_preview_open_replaces_the_unedited_preview_file() {
-        let dir = fixture("open-files-preview");
-        let mut files = open_files("open-files-preview-kept", &["kept.md"]);
+        let dir = fixture();
+        let (_dir, mut files) = open_files(&["kept.md"]);
         for name in ["a.md", "b.md"] {
             fs::write(dir.join(name), name).unwrap();
         }
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn an_edited_or_kept_preview_file_stays_open() {
-        let dir = fixture("open-files-preview-stays");
+        let dir = fixture();
         for name in ["a.md", "b.md", "c.md"] {
             fs::write(dir.join(name), name).unwrap();
         }
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn closing_keeps_showing_the_same_file_when_possible() {
-        let mut files = open_files("open-files-close", &["a.md", "b.md", "c.md"]);
+        let (_dir, mut files) = open_files(&["a.md", "b.md", "c.md"]);
         assert_eq!(files.shown, 2);
         files.close(0);
         assert_eq!(files.shown, 1);
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn closing_an_index_out_of_range_changes_nothing() {
-        let mut files = open_files("open-files-close-range", &["a.md", "b.md"]);
+        let (_dir, mut files) = open_files(&["a.md", "b.md"]);
         files.close(5);
         assert_eq!(files.files.len(), 2);
         assert_eq!(files.shown, 1);
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn has_unsaved_when_any_file_is_dirty() {
-        let mut files = open_files("open-files-unsaved", &["a.md", "b.md"]);
+        let (_dir, mut files) = open_files(&["a.md", "b.md"]);
         assert!(!files.has_unsaved());
         files.files[1].set_text("edited");
         assert!(files.has_unsaved());
@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn open_reads_text_as_clean_preview() {
-        let dir = fixture("open-file-open");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "# Hi\r\nno final newline").unwrap();
         let mut file = OpenFile::open(path, "a.md".into()).unwrap();
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn markdown_opens_in_preview_and_other_files_in_the_editor() {
-        let dir = fixture("open-file-modes");
+        let dir = fixture();
         for (name, mode) in [
             ("a.md", ViewMode::Preview),
             ("README.MD", ViewMode::Preview),
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn files_over_the_limit_do_not_open() {
-        let dir = fixture("open-file-too-large");
+        let dir = fixture();
         let path = dir.join("big.log");
         fs::write(&path, vec![b'a'; MAX_OPEN_BYTES as usize + 1]).unwrap();
         let err = OpenFile::open(path, "big.log".into()).err().unwrap();
@@ -743,14 +743,14 @@ mod tests {
 
     #[test]
     fn directories_do_not_open() {
-        let dir = fixture("open-file-directory");
-        let err = OpenFile::open(dir, "d".into()).err().unwrap();
+        let dir = fixture();
+        let err = OpenFile::open(dir.to_path_buf(), "d".into()).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
     fn open_fails_on_non_utf8() {
-        let dir = fixture("open-file-binary");
+        let dir = fixture();
         let path = dir.join("b.md");
         fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
         assert!(OpenFile::open(path, "b.md".into()).is_err());
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn overwrite_writes_text_exactly() {
-        let dir = fixture("open-file-overwrite");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -770,7 +770,7 @@ mod tests {
 
     #[test]
     fn clean_file_reloads_when_changed_on_disk() {
-        let dir = fixture("open-file-reload");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn dirty_file_gets_a_notice_instead_of_reloading() {
-        let dir = fixture("open-file-dirty");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn deleted_file_gets_a_notice() {
-        let dir = fixture("open-file-deleted");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn deleted_file_keeps_a_merging_notice() {
-        let dir = fixture("open-file-deleted-merging");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn clean_merging_file_keeps_its_notice_when_disk_changes() {
-        let dir = fixture("open-file-merging-clean");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -836,7 +836,7 @@ mod tests {
 
     #[test]
     fn dirty_check_keeps_a_conflict_notice() {
-        let dir = fixture("open-file-keep-conflict");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "old").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn save_writes_when_disk_matches_base() {
-        let dir = fixture("open-file-save-plain");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "a").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -861,7 +861,7 @@ mod tests {
 
     #[test]
     fn save_merges_content_change_even_with_same_mtime() {
-        let dir = fixture("open-file-save-merge");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "a\nb\nc\n").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -882,7 +882,7 @@ mod tests {
 
     #[test]
     fn save_reports_conflict_without_writing() {
-        let dir = fixture("open-file-save-conflict");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "a\n").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn save_recreates_a_deleted_file() {
-        let dir = fixture("open-file-save-deleted");
+        let dir = fixture();
         let path = dir.join("a.md");
         fs::write(&path, "a").unwrap();
         let mut file = OpenFile::open(path.clone(), "a.md".into()).unwrap();
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn server_edits_apply_to_open_files_and_to_files_on_disk() {
-        let dir = fixture("open-file-server-edits");
+        let dir = fixture();
         let path = dir.join("a.ts");
         fs::write(&path, "const old = 1;\nuse(old);\n").unwrap();
         let edit = |line, text: &str| TextEdit {
@@ -937,7 +937,7 @@ mod tests {
 
     #[test]
     fn renaming_starts_from_the_name_at_the_cursor() {
-        let dir = fixture("open-file-rename");
+        let dir = fixture();
         let path = dir.join("a.ts");
         fs::write(&path, "const total = 1;").unwrap();
         let mut file = OpenFile::open(path, "a.ts".into()).unwrap();

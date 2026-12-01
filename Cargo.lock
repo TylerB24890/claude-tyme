@@ -678,6 +678,7 @@ dependencies = [
  "regex",
  "ropey",
  "serde_json",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-css",

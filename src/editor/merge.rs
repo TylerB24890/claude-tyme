@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn separate_edits_merge_cleanly_and_clean_up() {
-        let dir = fixture("merge-clean");
+        let dir = fixture();
         let theirs = dir.join("my notes é.md");
         fs::write(&theirs, "a\nb\nC\n").unwrap();
         let merged = three_way(&dir, "m1", "A\nb\nc\n", "a\nb\nc\n", &theirs).unwrap();
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn same_line_edits_conflict_and_keep_backups() {
-        let dir = fixture("merge-conflict");
+        let dir = fixture();
         let theirs = dir.join("theirs.md");
         fs::write(&theirs, "theirs\n").unwrap();
         let merged = three_way(&dir, "m2", "mine\n", "a\n", &theirs).unwrap();

@@ -1,12 +1,33 @@
-use std::fs;
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 
-pub fn fixture(name: &str) -> PathBuf {
-    let root = std::env::temp_dir()
-        .canonicalize()
-        .unwrap()
-        .join(format!("claude-tyme-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+use tempfile::TempDir;
+
+/// A temporary folder, deleted when dropped. The path is canonical because macOS links the temp folder through `/private`.
+pub struct Fixture {
+    _dir: TempDir,
+    path: PathBuf,
+}
+
+impl Deref for Fixture {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+pub fn fixture() -> Fixture {
+    let dir = tempfile::Builder::new()
+        .prefix("claude-tyme-")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    Fixture { _dir: dir, path }
+}
+
+impl AsRef<Path> for Fixture {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }

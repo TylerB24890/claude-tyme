@@ -142,7 +142,8 @@ mod tests {
 
     #[test]
     fn dropping_paths_removes_the_session_dir() {
-        let paths = install(&fixture("si-drop")).unwrap();
+        let support = fixture();
+        let paths = install(&support).unwrap();
         let dir = paths.session_dir.clone();
         assert!(dir.is_dir());
         drop(paths);
@@ -151,7 +152,7 @@ mod tests {
 
     #[test]
     fn existing_session_dir_is_never_reused() {
-        let temp = fixture("si-reuse");
+        let temp = fixture();
         let next = SESSION_COUNT.load(Ordering::Relaxed);
         let taken: Vec<PathBuf> = (next..next + 3)
             .map(|count| temp.join(format!("claude-tyme-{}-{count}", std::process::id())))

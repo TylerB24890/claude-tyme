@@ -70,14 +70,14 @@ mod tests {
 
     #[test]
     fn repo_info_walks_up_from_subdir() {
-        let repo = fixture("git-walk");
+        let repo = fixture();
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/trunk\n").unwrap();
         assert_eq!(
             repo_info(&repo.join("src")),
             Some(RepoInfo {
-                root: repo.clone(),
+                root: repo.to_path_buf(),
                 branch: "trunk".into()
             })
         );
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn repo_info_follows_gitdir_file() {
-        let root = fixture("git-worktree");
+        let root = fixture();
         let wt = root.join("wt");
         fs::create_dir_all(&wt).unwrap();
         fs::create_dir_all(root.join("real")).unwrap();
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn repo_info_none_outside_repo() {
-        let plain_dir = fixture("git-plain");
+        let plain_dir = fixture();
         assert_eq!(repo_info(&plain_dir), None);
         assert_eq!(repo_info(&plain_dir.join("deleted")), None);
     }

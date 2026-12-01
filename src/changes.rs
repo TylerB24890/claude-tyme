@@ -336,14 +336,16 @@ mod tests {
 
     #[test]
     fn git_source_lists_and_diffs_against_head() {
-        let root = fixture("changes-git");
+        let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("kept.txt"), "one\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "first"]);
         fs::write(root.join("kept.txt"), "two\n").unwrap();
         fs::write(root.join("new.txt"), "a\nb\n").unwrap();
-        let source = Source::Git { root: root.clone() };
+        let source = Source::Git {
+            root: root.to_path_buf(),
+        };
         let changes = list(&source);
         assert_eq!(
             changes,
@@ -382,7 +384,7 @@ mod tests {
 
     #[test]
     fn git_diff_reads_glob_characters_literally() {
-        let root = fixture("changes-git-glob");
+        let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("[id].tsx"), "a\n").unwrap();
         fs::write(root.join("i.tsx"), "b\n").unwrap();
@@ -390,7 +392,9 @@ mod tests {
         git(&root, &["commit", "-q", "-m", "first"]);
         fs::write(root.join("[id].tsx"), "A\n").unwrap();
         fs::write(root.join("i.tsx"), "B\n").unwrap();
-        let source = Source::Git { root: root.clone() };
+        let source = Source::Git {
+            root: root.to_path_buf(),
+        };
         let change = list(&source)
             .into_iter()
             .find(|change| change.label == "[id].tsx")
@@ -400,14 +404,16 @@ mod tests {
 
     #[test]
     fn git_diff_ignores_an_external_diff_tool() {
-        let root = fixture("changes-git-external");
+        let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("a.txt"), "a\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "first"]);
         git(&root, &["config", "diff.external", "echo"]);
         fs::write(root.join("a.txt"), "b\n").unwrap();
-        let source = Source::Git { root: root.clone() };
+        let source = Source::Git {
+            root: root.to_path_buf(),
+        };
         let changes = list(&source);
         assert_eq!(
             diff(&source, &changes[0]).kinds,
@@ -417,11 +423,13 @@ mod tests {
 
     #[test]
     fn git_source_without_commits_diffs_against_empty() {
-        let root = fixture("changes-git-empty");
+        let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("a.txt"), "x\n").unwrap();
         git(&root, &["add", "."]);
-        let source = Source::Git { root: root.clone() };
+        let source = Source::Git {
+            root: root.to_path_buf(),
+        };
         let changes = list(&source);
         assert_eq!(changes.len(), 1);
         assert_eq!(
@@ -432,7 +440,7 @@ mod tests {
 
     #[test]
     fn session_source_lists_baselines_and_hides_unchanged() {
-        let dir = fixture("changes-session");
+        let dir = fixture();
         let home = dir.join("home");
         let root = home.join("project");
         let elsewhere = dir.join("elsewhere");

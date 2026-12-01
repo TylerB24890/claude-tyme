@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn walk_skips_dot_folders_and_keeps_dot_files() {
-        let root = fixture("pf-walk");
+        let root = fixture();
         fs::create_dir_all(root.join("a")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join("a/b.txt"), "").unwrap();
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn walk_stops_at_the_limit() {
-        let root = fixture("pf-limit");
+        let root = fixture();
         for name in ["a", "b", "c"] {
             fs::write(root.join(name), "").unwrap();
         }
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn list_in_a_repo_skips_gitignored_files() {
-        let root = fixture("pf-git");
+        let root = fixture();
         Command::new("git")
             .arg("init")
             .arg("-q")

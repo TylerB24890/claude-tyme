@@ -274,7 +274,7 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::fixture;
+    use crate::test_support::{Fixture, fixture};
     use eframe::egui::{Context, Modifiers, Pos2, RawInput, Rect};
 
     fn frame(ctx: &Context, file: &mut OpenFile, events: Vec<egui::Event>) {
@@ -302,16 +302,17 @@ mod tests {
         }
     }
 
-    fn open(name: &str, text: &str) -> OpenFile {
-        let dir = fixture(&format!("file-pane-{name}"));
+    fn open(text: &str) -> (Fixture, OpenFile) {
+        let dir = fixture();
         let path = dir.join("a.js");
         std::fs::write(&path, text).unwrap();
-        OpenFile::open(path, "a.js".into()).unwrap()
+        let file = OpenFile::open(path, "a.js".into()).unwrap();
+        (dir, file)
     }
 
     #[test]
     fn typing_and_keys_edit_the_file() {
-        let mut file = open("typing", "if (x) {\n\ta();\n}");
+        let (_dir, mut file) = open("if (x) {\n\ta();\n}");
         let ctx = Context::default();
         frame(&ctx, &mut file, Vec::new());
         frame(&ctx, &mut file, Vec::new());
@@ -327,7 +328,7 @@ mod tests {
 
     #[test]
     fn problems_are_drawn_and_next_jumps_to_them() {
-        let mut file = open("problems", &"const a = 1\n".repeat(200));
+        let (_dir, mut file) = open(&"const a = 1\n".repeat(200));
         for (line, columns) in [
             (0, None),
             (150, Some(6..7)),
@@ -354,7 +355,7 @@ mod tests {
 
     #[test]
     fn find_selects_matches_in_turn() {
-        let mut file = open("find", "foo bar\nfoo baz\n");
+        let (_dir, mut file) = open("foo bar\nfoo baz\n");
         let ctx = Context::default();
         frame(&ctx, &mut file, Vec::new());
         frame(&ctx, &mut file, Vec::new());
@@ -374,7 +375,7 @@ mod tests {
     fn completions_open_narrow_and_insert() {
         use crate::language_servers::protocol::Completion;
         use crate::language_servers::{Answer, Ask};
-        let mut file = open("complete", "wp\n");
+        let (_dir, mut file) = open("wp\n");
         file.triggers = Some(vec!['.']);
         let ctx = Context::default();
         frame(&ctx, &mut file, Vec::new());
@@ -419,7 +420,7 @@ mod tests {
     #[test]
     fn rename_asks_the_server_with_the_typed_name() {
         use crate::language_servers::Ask;
-        let mut file = open("rename", "const total = 1;\n");
+        let (_dir, mut file) = open("const total = 1;\n");
         let ctx = Context::default();
         frame(&ctx, &mut file, Vec::new());
         frame(&ctx, &mut file, Vec::new());
@@ -444,7 +445,7 @@ mod tests {
     #[test]
     fn long_lines_wrap_and_the_cursor_moves_by_screen_rows() {
         let long = "word ".repeat(60);
-        let mut file = open("wrap", &format!("{long}\nshort\n"));
+        let (_dir, mut file) = open(&format!("{long}\nshort\n"));
         let ctx = Context::default();
         for _ in 0..3 {
             frame(&ctx, &mut file, Vec::new());
