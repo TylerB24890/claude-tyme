@@ -31,6 +31,7 @@ const FOLD_COLUMN: f32 = 16.0;
 const TEXT_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
 const CARET_WIDTH: f32 = 1.5;
 const COMMENT_MARK: f32 = 3.0;
+const BUBBLE: egui::Vec2 = egui::vec2(14.0, 10.0);
 const COMMENT_WIDTH: f32 = 360.0;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
@@ -723,10 +724,6 @@ fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response:
     let Some(position) = response.interact_pointer_pos() else {
         return;
     };
-    if position.x < layout.gutter_right() {
-        return;
-    }
-    let (at, after_wrap) = index_near(ui, file, layout, position);
     let primary = file.doc.primary();
     let (pressed, right, shift) = ui.input(|i| {
         (
@@ -735,6 +732,39 @@ fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response:
             i.modifiers.shift,
         )
     });
+    let line = layout.line_at(position.y);
+    let rope = file.doc.rope();
+    let whole = |line: usize| rope.line_to_char(line)..rope.line_to_char(line + 1);
+    if pressed && bubble_rect(layout, line).contains(position) {
+        if !selected_line(file, line) {
+            let row = whole(line);
+            file.doc
+                .set_selections(vec![Selection::new(row.start, row.end)]);
+        }
+        response.request_focus();
+        file.commenting = Some(String::new());
+        return;
+    }
+    if position.x < layout.gutter_right() {
+        let anchor_line = rope.char_to_line(primary.anchor.min(rope.len_chars()));
+        let (anchor, head) = if right {
+            return;
+        } else if pressed && !shift {
+            (whole(line).start, whole(line).end)
+        } else if pressed || response.dragged() {
+            if line >= anchor_line {
+                (whole(anchor_line).start, whole(line).end)
+            } else {
+                (whole(anchor_line).end, whole(line).start)
+            }
+        } else {
+            return;
+        };
+        response.request_focus();
+        file.doc.set_selections(vec![Selection::new(anchor, head)]);
+        return;
+    }
+    let (at, after_wrap) = index_near(ui, file, layout, position);
     let anchor = if right && primary.range().contains(&at) {
         return;
     } else if (pressed && shift) || (response.dragged() && !right) {
@@ -749,6 +779,40 @@ fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response:
         after_wrap,
         ..Selection::new(anchor, at)
     }]);
+}
+
+/// Where a diff line's comment button sits: at the right end of its first row.
+fn bubble_rect(layout: &Layout, line: usize) -> Rect {
+    let right = layout.text_left() + layout.wrap_width;
+    let top = layout.line_top(line) + (layout.row_height - BUBBLE.y) / 2.0;
+    Rect::from_min_size(egui::pos2(right - BUBBLE.x, top), BUBBLE)
+}
+
+/// Whether any selection covers part of a line. A selection ending at the start of a line doesn't cover it.
+fn selected_line(file: &OpenFile, line: usize) -> bool {
+    let rope = file.doc.rope();
+    file.doc.selections().iter().any(|selection| {
+        let range = selection.range();
+        if range.is_empty() {
+            return false;
+        }
+        let first = rope.char_to_line(range.start);
+        let last = rope.char_to_line(range.end - 1);
+        (first..=last).contains(&line)
+    })
+}
+
+/// A speech bubble: a rounded box with a small tail at its lower left.
+fn paint_bubble(painter: &egui::Painter, rect: Rect, color: egui::Color32) {
+    let stroke = Stroke::new(1.2, color);
+    let body = Rect::from_min_max(rect.min, rect.max - egui::vec2(0.0, 3.0));
+    painter.rect_stroke(body, 2, stroke, StrokeKind::Inside);
+    let tail = [
+        egui::pos2(body.left() + 3.0, body.bottom()),
+        egui::pos2(body.left() + 3.0, rect.bottom()),
+        egui::pos2(body.left() + 6.0, body.bottom()),
+    ];
+    painter.add(egui::Shape::line(tail.to_vec(), stroke));
 }
 
 fn review_menu(ui: &mut egui::Ui, file: &mut OpenFile) {
@@ -997,6 +1061,22 @@ fn paint(
             }
         }
 
+        if file.diff.is_some() {
+            let hover = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|at| clip.contains(*at));
+            let primary = primary.range();
+            let last_selected = !primary.is_empty() && rope.char_to_line(primary.end - 1) == line;
+            if last_selected || hover.is_some_and(|at| layout.line_at(at.y) == line) {
+                let bubble = bubble_rect(layout, line);
+                let color = if hover.is_some_and(|at| bubble.contains(at)) {
+                    TEXT
+                } else {
+                    STATUS_COLOR
+                };
+                paint_bubble(painter, bubble, color);
+            }
+        }
         paint_gutter(ui, id, file, layout, line, current == Some(line));
         line += 1;
     }
@@ -1031,6 +1111,14 @@ fn paint_gutter(
             Some(LineKind::Added) => "+",
             Some(LineKind::Removed) => "-",
             _ => "",
+        };
+        let color = if selected_line(file, line) {
+            let height = layout.rows(line) as f32 * layout.row_height;
+            let band = Rect::from_min_size(cell.min, egui::vec2(cell.width(), height));
+            painter.rect_filled(band, 0, ui.visuals().selection.bg_fill);
+            TEXT
+        } else {
+            color
         };
         painter.text(number, Align2::RIGHT_TOP, sign, layout.font.clone(), color);
         let notes: Vec<&str> = file

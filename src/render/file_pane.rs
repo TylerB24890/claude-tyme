@@ -504,4 +504,52 @@ mod tests {
         }
         assert_eq!(file.doc.primary().head, file.doc.rope().len_chars());
     }
+
+    fn button(at: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn dragging_selects_lines_in_a_diff_view() {
+        let diff = crate::changes::parse_diff("@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n");
+        let mut file = OpenFile::diff_view("/tmp/x.rs".into(), "x.rs".into(), diff);
+        let ctx = Context::default();
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        let (from, to) = (Pos2::new(120.0, 70.0), Pos2::new(160.0, 110.0));
+        frame(
+            &ctx,
+            &mut file,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(&ctx, &mut file, vec![egui::Event::PointerMoved(to)]);
+        frame(&ctx, &mut file, vec![button(to, false)]);
+        assert!(!file.doc.primary().is_empty());
+    }
+
+    #[test]
+    fn clicking_a_diff_sign_selects_its_whole_line() {
+        let diff = crate::changes::parse_diff("@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n");
+        let mut file = OpenFile::diff_view("/tmp/x.rs".into(), "x.rs".into(), diff);
+        let ctx = Context::default();
+        frame(&ctx, &mut file, Vec::new());
+        frame(&ctx, &mut file, Vec::new());
+        let sign = Pos2::new(10.0, 70.0);
+        frame(
+            &ctx,
+            &mut file,
+            vec![egui::Event::PointerMoved(sign), button(sign, true)],
+        );
+        frame(&ctx, &mut file, vec![button(sign, false)]);
+        let rope = file.doc.rope();
+        let selected = file.doc.primary().range();
+        let line = rope.char_to_line(selected.start);
+        assert_eq!(selected.start, rope.line_to_char(line));
+        assert_eq!(selected.end, rope.line_to_char(line + 1));
+    }
 }
