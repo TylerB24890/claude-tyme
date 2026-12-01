@@ -31,6 +31,13 @@ pub enum Source {
     },
 }
 
+/// Lines added and removed across all changed files.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    pub added: usize,
+    pub removed: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LineKind {
     Context,
@@ -70,7 +77,7 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
         Source::Git { root } => {
             let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some();
             if change.status == Status::Untracked || !has_head {
-                git_diff(root, &[empty, path])
+                git_diff(root, &[], &[empty, path])
             } else {
                 let mut args = vec![
                     "--literal-pathspecs",
@@ -86,21 +93,63 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
             }
         }
         Source::Session { session_dir, .. } => {
-            let copy = baseline_path(session_dir, path);
-            let before = if change.status == Status::Added {
-                empty
-            } else {
-                copy.as_path()
-            };
-            let after = if change.status == Status::Deleted {
-                empty
-            } else {
-                path
-            };
-            git_diff(session_dir, &[before, after])
+            let (before, after) = session_pair(session_dir, change);
+            git_diff(session_dir, &[], &[&before, &after])
         }
     };
     parse_diff(&String::from_utf8_lossy(&output.unwrap_or_default()))
+}
+
+/// Untracked files aren't in git's numbers, so their lines are counted from disk.
+pub fn totals(source: &Source, changes: &[Change]) -> Totals {
+    match source {
+        Source::Git { root } => {
+            let against = if git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some() {
+                "HEAD"
+            } else {
+                "--cached"
+            };
+            let numstat = git(root, &["diff", "--numstat", "--no-ext-diff", against]);
+            let mut sum = parse_numstat(&String::from_utf8_lossy(&numstat.unwrap_or_default()));
+            for change in changes.iter().filter(|c| c.status == Status::Untracked) {
+                if let Ok(bytes) = fs::read(&change.path)
+                    && !bytes.contains(&0)
+                {
+                    sum.added += bytes
+                        .split(|b| *b == b'\n')
+                        .filter(|l| !l.is_empty())
+                        .count();
+                }
+            }
+            sum
+        }
+        Source::Session { session_dir, .. } => {
+            let mut sum = Totals::default();
+            for change in changes {
+                let (before, after) = session_pair(session_dir, change);
+                let numstat = git_diff(session_dir, &["--numstat"], &[&before, &after]);
+                let found = parse_numstat(&String::from_utf8_lossy(&numstat.unwrap_or_default()));
+                sum.added += found.added;
+                sum.removed += found.removed;
+            }
+            sum
+        }
+    }
+}
+
+pub fn parse_numstat(numstat: &str) -> Totals {
+    let mut sum = Totals::default();
+    for line in numstat.lines() {
+        let mut fields = line.split('\t');
+        if let (Some(Ok(added)), Some(Ok(removed))) = (
+            fields.next().map(str::parse::<usize>),
+            fields.next().map(str::parse::<usize>),
+        ) {
+            sum.added += added;
+            sum.removed += removed;
+        }
+    }
+    sum
 }
 
 pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
@@ -180,20 +229,29 @@ fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     (output.status.success() || differ).then_some(output.stdout)
 }
 
-fn git_diff(dir: &Path, files: &[&Path; 2]) -> Option<Vec<u8>> {
+fn git_diff(dir: &Path, flags: &[&str], files: &[&Path; 2]) -> Option<Vec<u8>> {
     let before = files[0].to_string_lossy();
     let after = files[1].to_string_lossy();
-    git(
-        dir,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-index",
-            &before,
-            &after,
-        ],
-    )
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-index"];
+    args.extend_from_slice(flags);
+    args.extend([before.as_ref(), after.as_ref()]);
+    git(dir, &args)
+}
+
+/// What a session change is diffed between: its saved copy and the file, with a missing side read as empty.
+fn session_pair(session_dir: &Path, change: &Change) -> (PathBuf, PathBuf) {
+    let empty = PathBuf::from("/dev/null");
+    let before = if change.status == Status::Added {
+        empty.clone()
+    } else {
+        baseline_path(session_dir, &change.path)
+    };
+    let after = if change.status == Status::Deleted {
+        empty
+    } else {
+        change.path.clone()
+    };
+    (before, after)
 }
 
 fn baseline_path(session_dir: &Path, path: &Path) -> PathBuf {
@@ -320,6 +378,39 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn parse_numstat_sums_lines_and_skips_binary_files() {
+        assert_eq!(
+            parse_numstat("3\t1\ta.rs\n-\t-\timage.png\n0\t2\tb.rs\n"),
+            Totals {
+                added: 3,
+                removed: 3
+            }
+        );
+    }
+
+    #[test]
+    fn git_totals_count_tracked_and_untracked_lines() {
+        let root = fixture();
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("kept.txt"), "one\ntwo\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        fs::write(root.join("kept.txt"), "one\n2\nthree\n").unwrap();
+        fs::write(root.join("new.txt"), "a\nb\nc\n").unwrap();
+        let source = Source::Git {
+            root: root.to_path_buf(),
+        };
+        let changes = list(&source);
+        assert_eq!(
+            totals(&source, &changes),
+            Totals {
+                added: 5,
+                removed: 1
+            }
+        );
     }
 
     #[test]
@@ -482,6 +573,13 @@ mod tests {
         assert_eq!(
             diff(&source, &changes[0]).kinds,
             vec![LineKind::Hunk, LineKind::Removed]
+        );
+        assert_eq!(
+            totals(&source, &changes),
+            Totals {
+                added: 2,
+                removed: 2
+            }
         );
     }
 }

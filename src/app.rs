@@ -20,8 +20,9 @@ use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::server_panel::ServerPanel;
-use crate::render::sidebar::{self, Panels, Rename, SidebarAction};
+use crate::render::sidebar::{self, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
+use crate::render::title_bar::{self, Panels};
 use crate::selection::Selection;
 use crate::session::{Entry, Session, adopt_old_support_dir, support_dir};
 use crate::tab::{Tab, TabEvent};
@@ -318,7 +319,6 @@ impl App {
             SidebarAction::ToggleCollapsed(group) => self.layout.toggle_collapsed(group),
             SidebarAction::MoveTab(id, place) => self.layout.move_tab(id, place),
             SidebarAction::MoveGroup(group, place) => self.layout.move_group(group, place),
-            SidebarAction::Shortcut(found) => self.apply_shortcut(ctx, found),
         }
     }
 
@@ -651,7 +651,14 @@ impl eframe::App for App {
                 if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                self.commands.show(ui, fonts.regular.clone(), has_file)
+                let open = Panels {
+                    tree: self.show_tree,
+                    changes: self.changes.open,
+                };
+                let button = title_bar::show(ui, open, self.changes.totals(), &fonts.regular);
+                self.commands
+                    .show(ui, fonts.regular.clone(), has_file)
+                    .or(button)
             })
             .inner;
         if let Some(action) = chosen_action {
@@ -672,11 +679,6 @@ impl eframe::App for App {
                     self.active,
                     &self.selection,
                     &mut self.renaming,
-                    Panels {
-                        tree: self.show_tree,
-                        changes: self.changes.open,
-                        picker: self.picker.is_open(),
-                    },
                 )
             })
             .inner;

@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use eframe::egui::{self, FontId, Label, Margin, RichText, Sense};
 
 use crate::background::in_background;
-use crate::changes::{self, Change, Diff, Source, Status};
+use crate::changes::{self, Change, Diff, Source, Status, Totals};
 use crate::layout::TabId;
 use crate::render::theme::{
     ACCENT, CLAUDE, ERROR, FOLDER, ROW_MARGIN, STATUS_COLOR, TEXT, WARNING, row as list_row,
@@ -18,18 +18,21 @@ pub struct Opened {
     pub diff: Diff,
 }
 
+type Listed = (Vec<Change>, Totals);
+
 /// The changed files for the active tab, read from git off the UI thread.
 #[derive(Default)]
 pub struct ChangesPanel {
     pub open: bool,
     changes: Vec<Change>,
+    totals: Totals,
     /// Where the list came from, so a chosen file's diff is read the same way.
     source: Option<Source>,
-    /// Set when the list may be stale; it is read again the next time the panel is open.
+    /// Set when the list may be stale, so it is read again; the title bar shows its line counts even while the panel is closed.
     due: bool,
     /// The tab the list belongs to, so switching tabs reads it again.
     listed_for: Option<TabId>,
-    listing: Option<(TabId, Source, Receiver<Vec<Change>>)>,
+    listing: Option<(TabId, Source, Receiver<Listed>)>,
     diffing: Vec<(TabId, Change, Receiver<Diff>)>,
 }
 
@@ -43,6 +46,10 @@ impl ChangesPanel {
         self.due = true;
     }
 
+    pub fn totals(&self) -> Totals {
+        self.totals
+    }
+
     /// Reads the list again when it is stale, along with the diff the tab is showing, and returns a diff that is ready to open.
     pub fn refresh(
         &mut self,
@@ -51,10 +58,10 @@ impl ChangesPanel {
         source: impl FnOnce() -> Source,
         shown_diff: Option<PathBuf>,
     ) -> Option<Opened> {
-        let wanted = self.open || shown_diff.is_some();
-        if wanted && (self.due || self.listed_for != Some(tab)) && self.listing.is_none() {
+        if (self.due || self.listed_for != Some(tab)) && self.listing.is_none() {
             if self.listed_for != Some(tab) {
                 self.changes.clear();
+                self.totals = Totals::default();
                 self.source = None;
             }
             self.due = false;
@@ -64,17 +71,19 @@ impl ChangesPanel {
             let repaint = ctx.clone();
             let receiver = in_background(move || {
                 let found = changes::list(&reading);
+                let totals = changes::totals(&reading, &found);
                 repaint.request_repaint();
-                found
+                (found, totals)
             });
             self.listing = Some((tab, source, receiver));
         }
         if let Some((_, _, receiver)) = &self.listing
-            && let Ok(found) = receiver.try_recv()
+            && let Ok((found, totals)) = receiver.try_recv()
             && let Some((listed, source, _)) = self.listing.take()
             && listed == tab
         {
             self.changes = found;
+            self.totals = totals;
             self.source = Some(source);
             if let Some(change) = shown_diff
                 .and_then(|path| self.changes.iter().find(|change| change.path == path))
@@ -205,13 +214,13 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_diff_is_read_again_while_the_panel_is_closed() {
+    fn the_list_is_read_while_the_panel_is_closed() {
         let ctx = egui::Context::default();
         let mut panel = ChangesPanel {
             due: true,
             ..ChangesPanel::default()
         };
-        panel.refresh(&ctx, TabId(1), git_source, Some(PathBuf::from("/a.rs")));
+        panel.refresh(&ctx, TabId(1), git_source, None);
         assert!(panel.listing.is_some());
     }
 }

@@ -6,15 +6,14 @@ use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
 use crate::activity::Activity;
-use crate::input::routing::Shortcut;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
-use crate::render::file_tree::{ICON, paint_folder, paint_page};
+use crate::render::file_tree::{ICON, paint_page};
 use crate::render::theme::{
     ACCENT, BORDER, CLAUDE, ERROR, SELECTED, STATUS_COLOR, TEXT, row as list_row,
 };
 use crate::selection::Selection;
 
-const HEADER_BUTTON: f32 = 22.0;
+pub(crate) const HEADER_BUTTON: f32 = 22.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
@@ -35,13 +34,6 @@ pub struct TabRow {
     pub status: Activity,
     pub files: Vec<FileRow>,
     pub shown_file: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-pub struct Panels {
-    pub tree: bool,
-    pub changes: bool,
-    pub picker: bool,
 }
 
 pub struct FileRow {
@@ -73,7 +65,6 @@ pub enum SidebarAction {
     ToggleCollapsed(GroupId),
     MoveTab(TabId, Place),
     MoveGroup(GroupId, Place),
-    Shortcut(Shortcut),
 }
 
 #[derive(Clone, Copy)]
@@ -96,10 +87,9 @@ pub fn show(
     active: TabId,
     selection: &Selection,
     renaming: &mut Option<Rename>,
-    open: Panels,
 ) -> Vec<SidebarAction> {
     let mut actions = Vec::new();
-    header(ui, open, &mut actions);
+    header(ui);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -188,7 +178,7 @@ fn tab_entry(
     }
 }
 
-fn header_button(
+pub(crate) fn header_button(
     ui: &mut egui::Ui,
     tooltip: &str,
     active: bool,
@@ -213,22 +203,7 @@ fn header_button(
         .clicked()
 }
 
-fn paint_search(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-    let stroke = Stroke::new(1.5, color);
-    let radius = ICON * 0.3;
-    let lens = center - egui::vec2(ICON * 0.12, ICON * 0.12);
-    painter.circle_stroke(lens, radius, stroke);
-    let reach = radius * std::f32::consts::FRAC_1_SQRT_2;
-    painter.line_segment(
-        [
-            lens + egui::vec2(reach, reach),
-            center + egui::vec2(ICON * 0.4, ICON * 0.4),
-        ],
-        stroke,
-    );
-}
-
-fn paint_changes(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+pub(crate) fn paint_changes(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     let stroke = Stroke::new(1.5, color);
     let half = ICON * 0.35;
     let plus = center - egui::vec2(0.0, ICON * 0.2);
@@ -238,7 +213,7 @@ fn paint_changes(painter: &egui::Painter, center: egui::Pos2, color: egui::Color
     painter.hline(center.x - half..=center.x + half, minus, stroke);
 }
 
-fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+pub(crate) fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     let stroke = Stroke::new(1.5, color);
     let half = ICON / 2.0;
     painter.hline(center.x - half..=center.x + half, center.y, stroke);
@@ -504,29 +479,10 @@ fn group_frame<R>(
         })
 }
 
-fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
+fn header(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
         ui.label(RichText::new("Claude Tyme").size(16.0).color(TEXT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if header_button(ui, "New tab (Cmd+T)", false, paint_plus) {
-                actions.push(SidebarAction::Shortcut(Shortcut::NewTab));
-            }
-            if header_button(
-                ui,
-                "Toggle changed files (Cmd+Shift+E)",
-                open.changes,
-                paint_changes,
-            ) {
-                actions.push(SidebarAction::Shortcut(Shortcut::ToggleChanges));
-            }
-            if header_button(ui, "Toggle file explorer (Cmd+E)", open.tree, paint_folder) {
-                actions.push(SidebarAction::Shortcut(Shortcut::ToggleTree));
-            }
-            if header_button(ui, "Search files (Cmd+P)", open.picker, paint_search) {
-                actions.push(SidebarAction::Shortcut(Shortcut::OpenPicker));
-            }
-        });
     });
     ui.add_space(18.0);
     ui.label(RichText::new("PROJECTS").size(11.0).color(STATUS_COLOR));
