@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod app;
 pub mod background;
+pub mod changes;
 pub mod editor;
 pub mod git;
 pub mod input;

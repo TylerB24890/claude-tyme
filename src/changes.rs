@@ -1,0 +1,424 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Status {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub path: PathBuf,
+    pub label: String,
+    pub status: Status,
+}
+
+pub enum Source {
+    Git {
+        root: PathBuf,
+    },
+    Session {
+        session_dir: PathBuf,
+        root: PathBuf,
+        home: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+    Hunk,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Diff {
+    pub text: String,
+    pub kinds: Vec<LineKind>,
+}
+
+pub fn list(source: &Source) -> Vec<Change> {
+    let mut changes = match source {
+        Source::Git { root } => git(
+            root,
+            &["status", "--porcelain", "-z", "--untracked-files=all"],
+        )
+        .map(|out| parse_status(&out, root))
+        .unwrap_or_default(),
+        Source::Session {
+            session_dir,
+            root,
+            home,
+        } => session_changes(session_dir, root, home),
+    };
+    changes.sort_by(|a, b| a.label.cmp(&b.label));
+    changes
+}
+
+pub fn diff(source: &Source, change: &Change) -> Diff {
+    let empty = Path::new("/dev/null");
+    let path = change.path.as_path();
+    let output = match source {
+        Source::Git { root } => {
+            let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_some();
+            if change.status == Status::Untracked || !has_head {
+                git_diff(root, &[empty, path])
+            } else {
+                let mut args = vec!["diff", "--no-color", "HEAD", "--"];
+                let path = path.to_string_lossy();
+                args.push(&path);
+                git(root, &args)
+            }
+        }
+        Source::Session { session_dir, .. } => {
+            let copy = baseline_path(session_dir, path);
+            let before = if change.status == Status::Added {
+                empty
+            } else {
+                copy.as_path()
+            };
+            let after = if change.status == Status::Deleted {
+                empty
+            } else {
+                path
+            };
+            git_diff(session_dir, &[before, after])
+        }
+    };
+    parse_diff(&String::from_utf8_lossy(&output.unwrap_or_default()))
+}
+
+pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
+    let mut entries = porcelain
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.len() > 3);
+    let mut changes = Vec::new();
+    while let Some(entry) = entries.next() {
+        let code = &entry[..2];
+        let label = String::from_utf8_lossy(&entry[3..]).into_owned();
+        let status = match code {
+            b"??" => Status::Untracked,
+            [b'R', _] | [_, b'R'] => {
+                entries.next();
+                Status::Renamed
+            }
+            [b'D', _] | [_, b'D'] => Status::Deleted,
+            [b'A', _] => Status::Added,
+            _ => Status::Modified,
+        };
+        changes.push(Change {
+            path: root.join(&label),
+            label,
+            status,
+        });
+    }
+    changes
+}
+
+pub fn parse_diff(unified: &str) -> Diff {
+    if unified
+        .lines()
+        .take_while(|line| !line.starts_with("@@"))
+        .any(|line| line.starts_with("Binary files"))
+    {
+        return Diff {
+            text: "Binary files differ".to_owned(),
+            kinds: vec![LineKind::Context],
+        };
+    }
+    let mut lines = Vec::new();
+    let mut kinds = Vec::new();
+    let mut in_hunk = false;
+    for line in unified.lines() {
+        let (kind, text) = if line.starts_with("@@") {
+            in_hunk = true;
+            (LineKind::Hunk, line)
+        } else if !in_hunk || line.starts_with('\\') {
+            continue;
+        } else if let Some(rest) = line.strip_prefix('+') {
+            (LineKind::Added, rest)
+        } else if let Some(rest) = line.strip_prefix('-') {
+            (LineKind::Removed, rest)
+        } else {
+            (LineKind::Context, line.strip_prefix(' ').unwrap_or(line))
+        };
+        lines.push(text);
+        kinds.push(kind);
+    }
+    Diff {
+        text: lines.join("\n"),
+        kinds,
+    }
+}
+
+/// Git's output, or None when it fails. `diff --no-index` exits 1 when the files differ, so that counts as success.
+fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    let differ = args.contains(&"--no-index") && output.status.code() == Some(1);
+    (output.status.success() || differ).then_some(output.stdout)
+}
+
+fn git_diff(dir: &Path, files: &[&Path; 2]) -> Option<Vec<u8>> {
+    let before = files[0].to_string_lossy();
+    let after = files[1].to_string_lossy();
+    git(dir, &["diff", "--no-color", "--no-index", &before, &after])
+}
+
+fn baseline_path(session_dir: &Path, path: &Path) -> PathBuf {
+    session_dir.join(format!("baseline{}", path.display()))
+}
+
+fn session_changes(session_dir: &Path, root: &Path, home: &Path) -> Vec<Change> {
+    let base = session_dir.join("baseline");
+    let mut copies = Vec::new();
+    collect_files(&base, &mut copies);
+    copies
+        .into_iter()
+        .filter_map(|copy| {
+            let path = Path::new("/").join(copy.strip_prefix(&base).ok()?);
+            let created = session_dir
+                .join(format!("created{}", path.display()))
+                .exists();
+            let status = match fs::read(&path) {
+                Err(_) if created => return None,
+                Err(_) => Status::Deleted,
+                Ok(now) if fs::read(&copy).is_ok_and(|before| before == now) => return None,
+                Ok(_) if created => Status::Added,
+                Ok(_) => Status::Modified,
+            };
+            Some(Change {
+                label: label(&path, root, home),
+                path,
+                status,
+            })
+        })
+        .collect()
+}
+
+fn collect_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+fn label(path: &Path, root: &Path, home: &Path) -> String {
+    if let Ok(inside) = path.strip_prefix(root) {
+        inside.display().to_string()
+    } else if let Ok(inside) = path.strip_prefix(home) {
+        format!("~/{}", inside.display())
+    } else {
+        path.display().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::fixture;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn change(path: &str, label: &str, status: Status) -> Change {
+        Change {
+            path: PathBuf::from(path),
+            label: label.to_owned(),
+            status,
+        }
+    }
+
+    #[test]
+    fn parse_status_reads_z_entries() {
+        let porcelain =
+            b" M src/a.rs\0?? new file.txt\0D  gone.rs\0R  to.rs\0from.rs\0A  added.rs\0";
+        assert_eq!(
+            parse_status(porcelain, Path::new("/r")),
+            vec![
+                change("/r/src/a.rs", "src/a.rs", Status::Modified),
+                change("/r/new file.txt", "new file.txt", Status::Untracked),
+                change("/r/gone.rs", "gone.rs", Status::Deleted),
+                change("/r/to.rs", "to.rs", Status::Renamed),
+                change("/r/added.rs", "added.rs", Status::Added),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_diff_strips_prefixes_and_marks_lines() {
+        let unified = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        assert_eq!(
+            parse_diff(unified),
+            Diff {
+                text: "@@ -1,2 +1,2 @@\na\nb\nc".to_owned(),
+                kinds: vec![
+                    LineKind::Hunk,
+                    LineKind::Context,
+                    LineKind::Removed,
+                    LineKind::Added
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn parse_diff_skips_no_newline_markers() {
+        let unified = "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n";
+        assert_eq!(
+            parse_diff(unified).kinds,
+            vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
+        );
+    }
+
+    #[test]
+    fn parse_diff_reports_binary() {
+        assert_eq!(
+            parse_diff("Binary files a/x and b/x differ\n"),
+            Diff {
+                text: "Binary files differ".to_owned(),
+                kinds: vec![LineKind::Context],
+            }
+        );
+    }
+
+    #[test]
+    fn parse_diff_reports_binary_after_headers() {
+        let unified = "diff --git a/x b/x\nindex 1..2 100644\nBinary files a/x and b/x differ\n";
+        assert_eq!(parse_diff(unified).text, "Binary files differ");
+    }
+
+    #[test]
+    fn git_source_lists_and_diffs_against_head() {
+        let root = fixture("changes-git");
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("kept.txt"), "one\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        fs::write(root.join("kept.txt"), "two\n").unwrap();
+        fs::write(root.join("new.txt"), "a\nb\n").unwrap();
+        let source = Source::Git { root: root.clone() };
+        let changes = list(&source);
+        assert_eq!(
+            changes,
+            vec![
+                change(
+                    root.join("kept.txt").to_str().unwrap(),
+                    "kept.txt",
+                    Status::Modified
+                ),
+                change(
+                    root.join("new.txt").to_str().unwrap(),
+                    "new.txt",
+                    Status::Untracked
+                ),
+            ]
+        );
+        assert_eq!(
+            diff(&source, &changes[0]).kinds,
+            vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
+        );
+        assert_eq!(
+            diff(&source, &changes[1]).kinds,
+            vec![LineKind::Hunk, LineKind::Added, LineKind::Added]
+        );
+    }
+
+    #[test]
+    fn git_source_without_commits_diffs_against_empty() {
+        let root = fixture("changes-git-empty");
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("a.txt"), "x\n").unwrap();
+        git(&root, &["add", "."]);
+        let source = Source::Git { root: root.clone() };
+        let changes = list(&source);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            diff(&source, &changes[0]).kinds,
+            vec![LineKind::Hunk, LineKind::Added]
+        );
+    }
+
+    #[test]
+    fn session_source_lists_baselines_and_hides_unchanged() {
+        let dir = fixture("changes-session");
+        let home = dir.join("home");
+        let root = home.join("project");
+        let elsewhere = dir.join("elsewhere");
+        let session_dir = dir.join("session");
+        let baseline = |path: &Path, text: &str| {
+            let copy = session_dir.join(format!("baseline{}", path.display()));
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::write(copy, text).unwrap();
+        };
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(home.join("notes")).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+
+        let changed = root.join("changed.txt");
+        fs::write(&changed, "after\n").unwrap();
+        baseline(&changed, "before\n");
+
+        let same = root.join("same.txt");
+        fs::write(&same, "same\n").unwrap();
+        baseline(&same, "same\n");
+
+        let created = home.join("notes/new.txt");
+        fs::write(&created, "new\n").unwrap();
+        baseline(&created, "");
+        let marker = session_dir.join(format!("created{}", created.display()));
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(marker, "").unwrap();
+
+        let gone = elsewhere.join("gone.txt");
+        baseline(&gone, "old\n");
+
+        let source = Source::Session {
+            session_dir,
+            root,
+            home,
+        };
+        let changes = list(&source);
+        let gone_label = gone.display().to_string();
+        assert_eq!(
+            changes,
+            vec![
+                change(gone.to_str().unwrap(), &gone_label, Status::Deleted),
+                change(changed.to_str().unwrap(), "changed.txt", Status::Modified),
+                change(created.to_str().unwrap(), "~/notes/new.txt", Status::Added),
+            ]
+        );
+        assert_eq!(
+            diff(&source, &changes[1]).kinds,
+            vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
+        );
+        assert_eq!(
+            diff(&source, &changes[0]).kinds,
+            vec![LineKind::Hunk, LineKind::Removed]
+        );
+    }
+}
