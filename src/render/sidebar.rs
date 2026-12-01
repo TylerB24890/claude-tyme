@@ -14,7 +14,6 @@ use crate::render::theme::{
 };
 use crate::selection::Selection;
 
-const TITLEBAR_HEIGHT: f32 = 28.0;
 const HEADER_BUTTON: f32 = 22.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
@@ -506,18 +505,7 @@ fn group_frame<R>(
 }
 
 fn header(ui: &mut egui::Ui, open: Panels, actions: &mut Vec<SidebarAction>) {
-    let drag = ui.interact(
-        egui::Rect::from_min_size(
-            ui.max_rect().min,
-            egui::vec2(ui.max_rect().width(), TITLEBAR_HEIGHT),
-        ),
-        ui.scope_id().with("titlebar"),
-        Sense::drag(),
-    );
-    if drag.drag_started() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
-    ui.add_space(TITLEBAR_HEIGHT + 8.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
         ui.label(RichText::new("Claude Tyme").size(16.0).color(TEXT));

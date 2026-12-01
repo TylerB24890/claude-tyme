@@ -32,6 +32,8 @@ const FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 250.0;
+/// Tall enough to hold the window buttons macOS draws over the content.
+const TITLEBAR_HEIGHT: f32 = 32.0;
 const INSET: i8 = 8;
 const RADIUS: u8 = 10;
 const GRID_MARGIN: i8 = 12;
@@ -610,6 +612,21 @@ impl eframe::App for App {
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
+        egui::Panel::top("titlebar")
+            .resizable(false)
+            .exact_size(TITLEBAR_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW))
+            .show(ui, |ui| {
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("drag"),
+                    egui::Sense::drag(),
+                );
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            });
         let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
         let mut chosen = None;
         let actions = egui::Panel::left("sidebar")
