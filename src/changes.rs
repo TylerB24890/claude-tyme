@@ -46,10 +46,17 @@ pub enum LineKind {
     Hunk,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffRow {
+    pub kind: LineKind,
+    /// The row's line in the new file, or in the old file for a removed line. None for a hunk header.
+    pub line: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diff {
     pub text: String,
-    pub kinds: Vec<LineKind>,
+    pub rows: Vec<DiffRow>,
 }
 
 pub fn list(source: &Source) -> Vec<Change> {
@@ -190,32 +197,54 @@ pub fn parse_diff(unified: &str) -> Diff {
     {
         return Diff {
             text: "Binary files differ".to_owned(),
-            kinds: vec![LineKind::Context],
+            rows: vec![DiffRow {
+                kind: LineKind::Context,
+                line: None,
+            }],
         };
     }
     let mut lines = Vec::new();
-    let mut kinds = Vec::new();
+    let mut rows = Vec::new();
     let mut in_hunk = false;
+    let (mut old, mut new) = (0, 0);
     for line in unified.lines() {
-        let (kind, text) = if line.starts_with("@@") {
+        let (kind, text, number) = if line.starts_with("@@") {
             in_hunk = true;
-            (LineKind::Hunk, line)
+            (old, new) = hunk_starts(line);
+            (LineKind::Hunk, line, None)
         } else if !in_hunk || line.starts_with('\\') {
             continue;
         } else if let Some(rest) = line.strip_prefix('+') {
-            (LineKind::Added, rest)
+            new += 1;
+            (LineKind::Added, rest, Some(new - 1))
         } else if let Some(rest) = line.strip_prefix('-') {
-            (LineKind::Removed, rest)
+            old += 1;
+            (LineKind::Removed, rest, Some(old - 1))
         } else {
-            (LineKind::Context, line.strip_prefix(' ').unwrap_or(line))
+            old += 1;
+            new += 1;
+            let rest = line.strip_prefix(' ').unwrap_or(line);
+            (LineKind::Context, rest, Some(new - 1))
         };
         lines.push(text);
-        kinds.push(kind);
+        rows.push(DiffRow { kind, line: number });
     }
     Diff {
         text: lines.join("\n"),
-        kinds,
+        rows,
     }
+}
+
+/// The first old and new line numbers from a hunk header such as `@@ -10,3 +12,4 @@`.
+fn hunk_starts(header: &str) -> (usize, usize) {
+    let start = |sign: char| {
+        header
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(sign))
+            .and_then(|range| range.split(',').next()?.parse().ok())
+            .unwrap_or(1)
+    };
+    (start('-'), start('+'))
 }
 
 /// Git's output, or None when it fails. `diff --no-index` exits 1 when the files differ, so that counts as success.
@@ -314,6 +343,17 @@ mod tests {
     use super::*;
     use crate::test_support::{fixture, git};
 
+    fn kinds(diff: &Diff) -> Vec<LineKind> {
+        diff.rows.iter().map(|row| row.kind).collect()
+    }
+
+    #[test]
+    fn diff_rows_carry_their_line_numbers() {
+        let rows = parse_diff("@@ -10,3 +10,3 @@ fn a\n a\n-b\n+c\n d\n").rows;
+        let lines: Vec<Option<usize>> = rows.iter().map(|row| row.line).collect();
+        assert_eq!(lines, [None, Some(10), Some(11), Some(11), Some(12)]);
+    }
+
     fn change(path: &str, label: &str, status: Status) -> Change {
         Change {
             path: PathBuf::from(path),
@@ -341,17 +381,15 @@ mod tests {
     #[test]
     fn parse_diff_strips_prefixes_and_marks_lines() {
         let unified = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        assert_eq!(parse_diff(unified).text, "@@ -1,2 +1,2 @@\na\nb\nc");
         assert_eq!(
-            parse_diff(unified),
-            Diff {
-                text: "@@ -1,2 +1,2 @@\na\nb\nc".to_owned(),
-                kinds: vec![
-                    LineKind::Hunk,
-                    LineKind::Context,
-                    LineKind::Removed,
-                    LineKind::Added
-                ],
-            }
+            kinds(&parse_diff(unified)),
+            [
+                LineKind::Hunk,
+                LineKind::Context,
+                LineKind::Removed,
+                LineKind::Added
+            ]
         );
     }
 
@@ -359,7 +397,7 @@ mod tests {
     fn parse_diff_skips_no_newline_markers() {
         let unified = "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n";
         assert_eq!(
-            parse_diff(unified).kinds,
+            kinds(&parse_diff(unified)),
             vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
         );
     }
@@ -370,13 +408,9 @@ mod tests {
             "Binary files a/x and b/x differ\n",
             "diff --git a/x b/x\nindex 1..2 100644\nBinary files a/x and b/x differ\n",
         ] {
-            assert_eq!(
-                parse_diff(unified),
-                Diff {
-                    text: "Binary files differ".to_owned(),
-                    kinds: vec![LineKind::Context],
-                }
-            );
+            let diff = parse_diff(unified);
+            assert_eq!(diff.text, "Binary files differ");
+            assert_eq!(kinds(&diff), [LineKind::Context]);
         }
     }
 
@@ -442,11 +476,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            diff(&source, &changes[0]).kinds,
+            kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
         );
         assert_eq!(
-            diff(&source, &changes[1]).kinds,
+            kinds(&diff(&source, &changes[1])),
             vec![LineKind::Hunk, LineKind::Added, LineKind::Added]
         );
     }
@@ -495,7 +529,7 @@ mod tests {
         };
         let changes = list(&source);
         assert_eq!(
-            diff(&source, &changes[0]).kinds,
+            kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
         );
     }
@@ -512,7 +546,7 @@ mod tests {
         let changes = list(&source);
         assert_eq!(changes.len(), 1);
         assert_eq!(
-            diff(&source, &changes[0]).kinds,
+            kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Added]
         );
     }
@@ -567,11 +601,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            diff(&source, &changes[1]).kinds,
+            kinds(&diff(&source, &changes[1])),
             vec![LineKind::Hunk, LineKind::Removed, LineKind::Added]
         );
         assert_eq!(
-            diff(&source, &changes[0]).kinds,
+            kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Removed]
         );
         assert_eq!(

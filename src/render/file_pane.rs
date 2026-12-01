@@ -24,6 +24,7 @@ pub enum PaneAction {
     Cancel,
     MergeWithClaude,
     FixWithClaude,
+    SendComments,
     Close,
 }
 
@@ -37,6 +38,7 @@ pub fn show(
     focused: bool,
 ) -> PaneAction {
     let id = egui::Id::unique(("file-pane", tab.0, &file.path, file.diff.is_some()));
+    let mut send = false;
     let close = ui
         .horizontal(|ui| {
             let dot = if file.dirty() { " ●" } else { "" };
@@ -48,6 +50,13 @@ pub fn show(
             ui.label(format!("{}{read_only}{dot}", file.label));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = ui.add(Button::new("×").frame(false)).clicked();
+                let count = file.comments.len();
+                if count > 0 {
+                    let plural = if count == 1 { "" } else { "s" };
+                    send = ui
+                        .button(format!("Send {count} comment{plural} to Claude"))
+                        .clicked();
+                }
                 if is_markdown(&file.path) && file.diff.is_none() {
                     ui.selectable_value(&mut file.mode, ViewMode::Markdown, "Markdown");
                     ui.selectable_value(&mut file.mode, ViewMode::Preview, "Preview");
@@ -89,11 +98,13 @@ pub fn show(
         response.surrender_focus();
     } else if response.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(id, HOLD_FOCUS));
-    } else if !finding && file.renaming.is_none() {
+    } else if !finding && file.renaming.is_none() && file.commenting.is_none() {
         response.request_focus();
     }
     if close {
         PaneAction::Close
+    } else if send {
+        PaneAction::SendComments
     } else if fix {
         PaneAction::FixWithClaude
     } else {

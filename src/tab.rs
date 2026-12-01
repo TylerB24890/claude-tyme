@@ -364,6 +364,7 @@ impl Tab {
             PaneRequest::HandToClaude(prompt) => {
                 self.hand_to_claude(ui.ctx(), prompt);
             }
+            PaneRequest::SendToClaude(prompt) => self.send_to_claude(ui.ctx(), prompt),
             PaneRequest::Merge {
                 path,
                 before,
@@ -388,6 +389,33 @@ impl Tab {
     }
 
     /// Returns true when the prompt went into Claude's input box, false when it was copied to the clipboard instead.
+    /// Submits straight away when Claude is waiting at its prompt. While it works or asks something, the message waits in the input box under anything already typed; with Claude not running it becomes Claude's draft.
+    fn send_to_claude(&mut self, ctx: &egui::Context, prompt: String) {
+        let ready = self.mode == Mode::Claude(ClaudeBox::Visible)
+            && !self.launching
+            && !self.busy()
+            && self.input.text().is_empty();
+        if ready {
+            self.submit_to_claude(prompt);
+            return;
+        }
+        let waiting = if self.mode.is_claude() {
+            self.input.text().to_owned()
+        } else {
+            std::mem::take(&mut self.parked)
+        };
+        let text = if waiting.is_empty() {
+            prompt
+        } else {
+            format!("{waiting}\n\n{prompt}")
+        };
+        if self.mode.is_claude() {
+            self.input.set_text(ctx, text);
+        } else {
+            self.parked = text;
+        }
+    }
+
     fn hand_to_claude(&mut self, ctx: &egui::Context, prompt: String) -> bool {
         let waiting = self.mode == Mode::Claude(ClaudeBox::Visible) && self.input.text().is_empty();
         if waiting {
@@ -545,6 +573,15 @@ impl Tab {
         }
     }
 
+    fn submit_to_claude(&mut self, text: String) {
+        if std::mem::take(&mut self.prompt_restored) {
+            self.write_input(claude_clear_input(self.last_prompt.lines().count().max(1)));
+        }
+        self.write_input(claude_submit(&text));
+        self.last_prompt.clone_from(&text);
+        self.history_mut().push(text);
+    }
+
     /// One submit file is shared by every shell submit, so a second one waits until zsh has read the first.
     fn submit(&mut self, ctx: &egui::Context) {
         if self.mode.is_claude() {
@@ -552,12 +589,7 @@ impl Tab {
                 return;
             }
             let text = self.input.take();
-            if std::mem::take(&mut self.prompt_restored) {
-                self.write_input(claude_clear_input(self.last_prompt.lines().count().max(1)));
-            }
-            self.write_input(claude_submit(&text));
-            self.last_prompt.clone_from(&text);
-            self.history_mut().push(text);
+            self.submit_to_claude(text);
         } else {
             if self.submit_pending {
                 return;

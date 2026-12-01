@@ -14,7 +14,8 @@ use super::merge::{self, Backups, Merge};
 use super::suggest::{Suggestions, asks_for_completions};
 use super::syntax::Syntax;
 use super::wrap::{RowEdge, Wrap};
-use crate::changes::{Diff, LineKind};
+use crate::changes::{Diff, DiffRow};
+use crate::editor::review::Comment;
 use crate::language_servers::protocol::{Action, FileEdits, Location, TextEdit};
 use crate::language_servers::{Answer, Ask};
 
@@ -81,7 +82,11 @@ pub struct OpenFile {
     /// A preview file is replaced by the next preview open, until it is edited or opened again to keep.
     pub preview: bool,
     /// Set for a read-only view of a file's changes, one entry per line, which nothing saves or sends to a server.
-    pub diff: Option<Vec<LineKind>>,
+    pub diff: Option<Vec<DiffRow>>,
+    /// Review comments on a diff view, kept until they are sent to Claude.
+    pub comments: Vec<Comment>,
+    /// The comment being typed for the selected lines of a diff view.
+    pub commenting: Option<String>,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
@@ -149,6 +154,8 @@ impl OpenFile {
             pending: None,
             preview: false,
             diff: None,
+            comments: Vec::new(),
+            commenting: None,
             modified,
         })
     }
@@ -185,7 +192,9 @@ impl OpenFile {
             notice: Notice::None,
             pending: None,
             preview: true,
-            diff: Some(diff.kinds),
+            diff: Some(diff.rows),
+            comments: Vec::new(),
+            commenting: None,
             modified: None,
         }
     }
@@ -463,7 +472,10 @@ impl OpenFiles {
 
     /// Replaces the file's earlier diff view or an unedited preview, so diffs don't pile up.
     pub fn open_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
-        let file = OpenFile::diff_view(path.clone(), label, diff);
+        let mut file = OpenFile::diff_view(path.clone(), label, diff);
+        if let Some(index) = self.diff_position(&path) {
+            file.comments = std::mem::take(&mut self.files[index].comments);
+        }
         let replaced = self.diff_position(&path).or_else(|| {
             self.files
                 .iter()
@@ -572,6 +584,7 @@ fn modified_time(path: &std::path::Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::review::LineRef;
     use crate::test_support::{Fixture, fixture, open_file};
     use std::time::Duration;
 
@@ -599,7 +612,13 @@ mod tests {
     fn diff_of(text: &str) -> Diff {
         Diff {
             text: text.to_owned(),
-            kinds: vec![LineKind::Added; text.lines().count()],
+            rows: vec![
+                DiffRow {
+                    kind: crate::changes::LineKind::Added,
+                    line: Some(1),
+                };
+                text.lines().count()
+            ],
         }
     }
 
@@ -621,6 +640,25 @@ mod tests {
         files.open_diff(path.clone(), "a.rs".into(), diff_of("one"));
         files.open_diff(path.clone(), "a.rs".into(), diff_of("two"));
         assert_eq!(files.files.len(), 1);
+        assert_eq!(files.files[0].text(), "two");
+    }
+
+    #[test]
+    fn reading_a_diff_again_keeps_its_comments() {
+        let mut files = OpenFiles::default();
+        let path = PathBuf::from("/nowhere/a.rs");
+        files.open_diff(path.clone(), "a.rs".into(), diff_of("one"));
+        let at = LineRef {
+            line: 1,
+            removed: false,
+        };
+        files.files[0].comments.push(Comment {
+            from: at,
+            to: at,
+            text: "rename".into(),
+        });
+        files.open_diff(path, "a.rs".into(), diff_of("two"));
+        assert_eq!(files.files[0].comments.len(), 1);
         assert_eq!(files.files[0].text(), "two");
     }
 

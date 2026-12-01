@@ -14,6 +14,7 @@ use crate::editor::format::Formatter;
 use crate::editor::lint::Linter;
 use crate::editor::merge::{self, merge_prompt, merge_succeeded};
 use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome, apply_to_disk};
+use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
 use crate::render::file_pane::{self, PaneAction};
@@ -47,6 +48,7 @@ pub enum PaneRequest {
     None,
     Close,
     HandToClaude(String),
+    SendToClaude(String),
     Merge {
         path: PathBuf,
         before: String,
@@ -128,6 +130,13 @@ impl Pane {
                     &file.path,
                     &file.diagnostics,
                 ));
+            }
+            PaneAction::SendComments => {
+                if let Some(rows) = &file.diff {
+                    let prompt = review::prompt(&file.label, &file.comments, rows, file.doc.rope());
+                    file.comments.clear();
+                    return PaneRequest::SendToClaude(prompt);
+                }
             }
             PaneAction::Close => return PaneRequest::Close,
             PaneAction::None => {}

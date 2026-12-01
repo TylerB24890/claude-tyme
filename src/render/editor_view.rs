@@ -17,6 +17,7 @@ use crate::editor::document::Selection;
 use crate::editor::folds::can_fold;
 use crate::editor::grammar::STYLES;
 use crate::editor::open_file::OpenFile;
+use crate::editor::review;
 use crate::editor::suggest::is_word;
 use crate::editor::wrap::{RowEdge, row_edge};
 use crate::language_servers::Ask;
@@ -29,6 +30,8 @@ const GUTTER_GAP: f32 = 12.0;
 const FOLD_COLUMN: f32 = 16.0;
 const TEXT_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
 const CARET_WIDTH: f32 = 1.5;
+const COMMENT_MARK: f32 = 3.0;
+const COMMENT_WIDTH: f32 = 360.0;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
 const SUGGESTION_ROWS: usize = 8;
@@ -94,8 +97,11 @@ pub fn show(
         .data(|data| data.get_temp(page_id))
         .unwrap_or(DEFAULT_PAGE_LINES);
     file.take_answer();
-    if editable && ui.memory(|memory| memory.has_focus(id)) {
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    if editable && focused {
         keyboard(ui, id, file, page);
+    } else if focused && file.diff.is_some() && ui.input(|i| i.events.contains(&Event::Copy)) {
+        copy(ui, file);
     }
     let head = file.doc.primary().head;
     let open =
@@ -151,6 +157,8 @@ pub fn show(
                 move_to_row_edges(ui, file, &layout);
                 pointer(ui, file, &layout, &response);
                 hover(ui, id, file, &layout, &response);
+            } else if file.diff.is_some() {
+                review_pointer(ui, file, &layout, &response);
             }
             let visible = rect.min.y + viewport.min.y..rect.min.y + viewport.max.y;
             for (line, rows) in paint(ui, id, file, &layout, visible) {
@@ -167,6 +175,7 @@ pub fn show(
                 file.choose_action(chosen);
             }
             rename_field(ui, id, file, &layout);
+            comment_field(ui, id, file, &layout);
             if std::mem::take(&mut file.reveal) {
                 let caret = caret_rect(
                     ui,
@@ -708,6 +717,113 @@ fn offered_actions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout
 }
 
 /// The field for a symbol's new name, shown at the cursor. Return renames, and Escape or clicking away cancels.
+/// A diff view can't be edited, but its lines can be selected, copied and commented on.
+fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui::Response) {
+    response.context_menu(|ui| review_menu(ui, file));
+    let Some(position) = response.interact_pointer_pos() else {
+        return;
+    };
+    if position.x < layout.gutter_right() {
+        return;
+    }
+    let (at, after_wrap) = index_near(ui, file, layout, position);
+    let primary = file.doc.primary();
+    let (pressed, right, shift) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.secondary_pressed(),
+            i.modifiers.shift,
+        )
+    });
+    let anchor = if right && primary.range().contains(&at) {
+        return;
+    } else if (pressed && shift) || (response.dragged() && !right) {
+        primary.anchor
+    } else if pressed || right {
+        at
+    } else {
+        return;
+    };
+    response.request_focus();
+    file.doc.set_selections(vec![Selection {
+        after_wrap,
+        ..Selection::new(anchor, at)
+    }]);
+}
+
+fn review_menu(ui: &mut egui::Ui, file: &mut OpenFile) {
+    let any = !file.doc.primary().is_empty();
+    if ui.add_enabled(any, egui::Button::new("Copy")).clicked() {
+        copy(ui, file);
+    }
+    if ui.button("Comment…").clicked() {
+        file.commenting = Some(String::new());
+    }
+}
+
+/// The field under a diff view's selection where a comment is typed. Enter keeps it on the selected lines; Escape drops it.
+fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
+    if file.commenting.is_none() {
+        return;
+    }
+    let end = file.doc.primary().range().end;
+    let below = caret_rect(ui, file, layout, end, false).left_bottom();
+    let Some(text) = &mut file.commenting else {
+        return;
+    };
+    let field_id = id.with("comment");
+    let mut done = None;
+    popup(ui, field_id.with("area"), below, |ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(text)
+                .id(field_id)
+                .hint_text("Comment for Claude")
+                .desired_width(COMMENT_WIDTH),
+        );
+        let opened = ui.data_mut(|data| {
+            let seen = data.get_temp::<()>(field_id).is_some();
+            data.insert_temp(field_id, ());
+            !seen
+        });
+        if opened {
+            field.request_focus();
+        } else if field.lost_focus() {
+            done = Some(ui.input(|input| input.key_pressed(Key::Enter)));
+        }
+    });
+    let Some(accepted) = done else {
+        return;
+    };
+    ui.data_mut(|data| data.remove_temp::<()>(field_id));
+    let text = file.commenting.take().unwrap_or_default();
+    if !accepted || text.trim().is_empty() {
+        return;
+    }
+    let Some(rows) = &file.diff else {
+        return;
+    };
+    let rope = file.doc.rope();
+    let range = file.doc.primary().range();
+    let first = rope.char_to_line(range.start);
+    let last = rope.char_to_line(
+        range
+            .end
+            .saturating_sub(usize::from(!range.is_empty()))
+            .max(range.start),
+    );
+    let covered = rows
+        .get(first..=last.min(rows.len().saturating_sub(1)))
+        .unwrap_or_default();
+    let refs: Vec<_> = covered.iter().filter_map(review::line_ref).collect();
+    if let (Some(from), Some(to)) = (refs.first(), refs.last()) {
+        file.comments.push(review::Comment {
+            from: *from,
+            to: *to,
+            text: text.trim().to_owned(),
+        });
+    }
+}
+
 fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
     if file.renaming.is_none() {
         return;
@@ -910,13 +1026,35 @@ fn paint_gutter(
         None => STATUS_COLOR,
     };
     let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
-    if file.diff.is_some() {
+    if let Some(rows) = &file.diff {
         let sign = match diff_kind(file, line) {
             Some(LineKind::Added) => "+",
             Some(LineKind::Removed) => "-",
             _ => "",
         };
         painter.text(number, Align2::RIGHT_TOP, sign, layout.font.clone(), color);
+        let notes: Vec<&str> = file
+            .comments
+            .iter()
+            .filter(|comment| {
+                review::rows_of(comment, rows).is_some_and(|covered| covered.contains(&line))
+            })
+            .map(|comment| comment.text.as_str())
+            .collect();
+        if !notes.is_empty() {
+            let height = layout.rows(line) as f32 * layout.row_height;
+            let mark = Rect::from_min_size(
+                egui::pos2(layout.origin.x + 2.0, top),
+                egui::vec2(COMMENT_MARK, height),
+            );
+            painter.rect_filled(mark, 1, theme::CLAUDE);
+            ui.interact(cell, id.with(("comments", line)), Sense::hover())
+                .on_hover_ui(|ui| {
+                    for note in notes {
+                        ui.label(note);
+                    }
+                });
+        }
         return;
     }
     painter.text(
@@ -955,7 +1093,7 @@ fn paint_gutter(
 }
 
 fn diff_kind(file: &OpenFile, line: usize) -> Option<LineKind> {
-    file.diff.as_ref()?.get(line).copied()
+    file.diff.as_ref()?.get(line).map(|row| row.kind)
 }
 
 /// Tells the input method where the cursor is, so its candidate window opens beside it.
