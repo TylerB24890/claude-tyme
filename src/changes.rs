@@ -141,8 +141,8 @@ pub fn totals(source: &Source, changes: &[Change]) -> Totals {
                     && !bytes.contains(&0)
                 {
                     let unterminated = !bytes.is_empty() && !bytes.ends_with(b"\n");
-                    sum.added += bytes.iter().filter(|b| **b == b'\n').count()
-                        + usize::from(unterminated);
+                    sum.added +=
+                        bytes.iter().filter(|b| **b == b'\n').count() + usize::from(unterminated);
                 }
             }
             sum

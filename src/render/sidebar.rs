@@ -14,7 +14,6 @@ use crate::render::theme::{
 };
 use crate::selection::Selection;
 
-pub(crate) const HEADER_BUTTON: f32 = 22.0;
 const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
@@ -178,48 +177,6 @@ fn tab_entry(
             actions.push(SidebarAction::ShowFile(id, index));
         }
     }
-}
-
-pub(crate) fn header_button(
-    ui: &mut egui::Ui,
-    tooltip: &str,
-    active: bool,
-    paint: fn(&egui::Painter, egui::Pos2, egui::Color32),
-) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(HEADER_BUTTON, HEADER_BUTTON), Sense::click());
-    if active || response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, SELECTED);
-    }
-    let color = if active {
-        ACCENT
-    } else if response.hovered() {
-        TEXT
-    } else {
-        STATUS_COLOR
-    };
-    paint(ui.painter(), rect.center(), color);
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
-        .clicked()
-}
-
-pub(crate) fn paint_changes(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-    let stroke = Stroke::new(1.5, color);
-    let half = ICON * 0.35;
-    let plus = center - egui::vec2(0.0, ICON * 0.2);
-    painter.hline(plus.x - half..=plus.x + half, plus.y, stroke);
-    painter.vline(plus.x, plus.y - half..=plus.y + half, stroke);
-    let minus = center.y + ICON * 0.45;
-    painter.hline(center.x - half..=center.x + half, minus, stroke);
-}
-
-pub(crate) fn paint_plus(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-    let stroke = Stroke::new(1.5, color);
-    let half = ICON / 2.0;
-    painter.hline(center.x - half..=center.x + half, center.y, stroke);
-    painter.vline(center.x, center.y - half..=center.y + half, stroke);
 }
 
 /// Returns the row's response and whether its close button was clicked.

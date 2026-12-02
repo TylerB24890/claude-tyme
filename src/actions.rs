@@ -88,11 +88,21 @@ pub fn matching(
         .collect()
 }
 
+fn find(shortcut: Shortcut) -> Option<&'static Action> {
+    ACTIONS.iter().find(|action| action.shortcut == shortcut)
+}
+
 pub fn label(shortcut: Shortcut) -> &'static str {
-    ACTIONS
-        .iter()
-        .find(|action| action.shortcut == shortcut)
-        .map_or("", |action| action.label)
+    find(shortcut).map_or("", |action| action.label)
+}
+
+/// The action's label with its key, for a button that does the same.
+pub fn tooltip(shortcut: Shortcut) -> String {
+    match find(shortcut) {
+        Some(action) if !action.keys.is_empty() => format!("{} ({})", action.label, action.keys),
+        Some(action) => action.label.to_owned(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +145,8 @@ mod tests {
     #[test]
     fn every_menu_shortcut_has_a_label() {
         for shortcut in [
+            Shortcut::NewTab,
+            Shortcut::NewWorktreeTab,
             Shortcut::ToggleTree,
             Shortcut::ToggleChanges,
             Shortcut::ToggleServers,
