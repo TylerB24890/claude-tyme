@@ -123,6 +123,23 @@ impl OpenFile {
             ViewMode::Markdown
         };
         Ok(OpenFile {
+            mode,
+            modified,
+            ..OpenFile::new(path, label, text)
+        })
+    }
+
+    pub fn diff_view(path: PathBuf, label: String, diff: Diff) -> OpenFile {
+        OpenFile {
+            lint_due: false,
+            preview: true,
+            diff: Some(diff.rows),
+            ..OpenFile::new(path, label, diff.text)
+        }
+    }
+
+    fn new(path: PathBuf, label: String, text: String) -> OpenFile {
+        OpenFile {
             doc: Document::new(&text),
             syntax: Syntax::for_file(&path),
             folds: Folds::default(),
@@ -149,50 +166,11 @@ impl OpenFile {
             path,
             label,
             base: text,
-            mode,
+            mode: ViewMode::Markdown,
             notice: Notice::None,
             pending: None,
             preview: false,
             diff: None,
-            comments: Vec::new(),
-            commenting: None,
-            modified,
-        })
-    }
-
-    pub fn diff_view(path: PathBuf, label: String, diff: Diff) -> OpenFile {
-        OpenFile {
-            doc: Document::new(&diff.text),
-            syntax: Syntax::for_file(&path),
-            folds: Folds::default(),
-            wrap: Wrap::default(),
-            vertical: Vec::new(),
-            edges: Vec::new(),
-            find: None,
-            reveal: false,
-            composing: String::new(),
-            ask: None,
-            answer: None,
-            triggers: None,
-            suggestions: None,
-            hover: None,
-            goto: None,
-            edits: None,
-            renaming: None,
-            actions: None,
-            diagnostics: Vec::new(),
-            lint_due: false,
-            linted: None,
-            edited: Instant::now(),
-            clean: 0,
-            path,
-            label,
-            base: diff.text,
-            mode: ViewMode::Markdown,
-            notice: Notice::None,
-            pending: None,
-            preview: true,
-            diff: Some(diff.rows),
             comments: Vec::new(),
             commenting: None,
             modified: None,
@@ -376,6 +354,10 @@ impl OpenFile {
         self.doc.revision() != self.clean && *self.doc.rope() != self.base.as_str()
     }
 
+    fn has_review(&self) -> bool {
+        !self.comments.is_empty() || self.commenting.is_some()
+    }
+
     fn mark_clean(&mut self) {
         self.base = self.doc.text().to_owned();
         self.clean = self.doc.revision();
@@ -472,36 +454,35 @@ impl OpenFiles {
 
     /// Replaces the file's earlier diff view or an unedited preview, so diffs don't pile up.
     pub fn open_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
-        if let Some(index) = self.diff_position(&path) {
-            self.refresh_diff(path, label, diff);
-            self.shown = index;
-            return;
-        }
-        let file = OpenFile::diff_view(path, label, diff);
-        let replaced = self
-            .files
-            .iter()
-            .position(|open| open.preview && !open.dirty());
-        match replaced {
+        match self.diff_position(&path) {
             Some(index) => {
-                self.files[index] = file;
+                self.replace_diff(index, path, label, diff);
                 self.shown = index;
             }
-            None => {
-                self.files.push(file);
-                self.shown = self.files.len() - 1;
-            }
+            None => self.place(OpenFile::diff_view(path, label, diff), true),
         }
     }
 
-    /// Replaces a diff that is still open, keeping its comments, without bringing it to the front.
+    /// Replaces a diff that is still open without bringing it to the front.
     pub fn refresh_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
-        let Some(index) = self.diff_position(&path) else {
+        if let Some(index) = self.diff_position(&path) {
+            self.replace_diff(index, path, label, diff);
+        }
+    }
+
+    /// An unchanged diff is left alone so its selection survives; a changed one keeps its comments and the comment being typed.
+    fn replace_diff(&mut self, index: usize, path: PathBuf, label: String, diff: Diff) {
+        let old = &mut self.files[index];
+        if old.base == diff.text && old.diff.as_ref() == Some(&diff.rows) {
             return;
+        }
+        let comments = std::mem::take(&mut old.comments);
+        let commenting = old.commenting.take();
+        self.files[index] = OpenFile {
+            comments,
+            commenting,
+            ..OpenFile::diff_view(path, label, diff)
         };
-        let mut file = OpenFile::diff_view(path, label, diff);
-        file.comments = std::mem::take(&mut self.files[index].comments);
-        self.files[index] = file;
     }
 
     pub fn open(&mut self, path: PathBuf, label: String, preview: bool) -> io::Result<()> {
@@ -512,11 +493,17 @@ impl OpenFiles {
         }
         let mut file = OpenFile::open(path, label)?;
         file.preview = preview;
+        self.place(file, preview);
+        Ok(())
+    }
+
+    /// Shows a file in place of an unedited preview when `replace` is set, otherwise in a new tab.
+    fn place(&mut self, file: OpenFile, replace: bool) {
         let replaced = self
             .files
             .iter()
-            .position(|open| open.preview && !open.dirty())
-            .filter(|_| preview);
+            .position(|open| open.preview && !open.dirty() && !open.has_review())
+            .filter(|_| replace);
         match replaced {
             Some(index) => {
                 self.files[index] = file;
@@ -527,7 +514,6 @@ impl OpenFiles {
                 self.shown = self.files.len() - 1;
             }
         }
-        Ok(())
     }
 
     pub fn close(&mut self, index: usize) {
@@ -645,17 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_diff_again_replaces_it() {
-        let mut files = OpenFiles::default();
-        let path = PathBuf::from("/nowhere/a.rs");
-        files.open_diff(path.clone(), "a.rs".into(), diff_of("one"));
-        files.open_diff(path.clone(), "a.rs".into(), diff_of("two"));
-        assert_eq!(files.files.len(), 1);
-        assert_eq!(files.files[0].text(), "two");
-    }
-
-    #[test]
-    fn reading_a_diff_again_keeps_its_comments() {
+    fn a_commented_diff_is_replaced_only_by_its_own_update() {
         let mut files = OpenFiles::default();
         let path = PathBuf::from("/nowhere/a.rs");
         files.open_diff(path.clone(), "a.rs".into(), diff_of("one"));
@@ -669,8 +645,11 @@ mod tests {
             text: "rename".into(),
         });
         files.open_diff(path, "a.rs".into(), diff_of("two"));
+        assert_eq!(files.files.len(), 1);
         assert_eq!(files.files[0].comments.len(), 1);
         assert_eq!(files.files[0].text(), "two");
+        files.open_diff("/nowhere/b.rs".into(), "b.rs".into(), diff_of("x"));
+        assert_eq!(files.files.len(), 2);
     }
 
     #[test]
