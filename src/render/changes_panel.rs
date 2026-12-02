@@ -233,6 +233,7 @@ mod tests {
                 path: PathBuf::from("/old/a.rs"),
                 label: "a.rs".into(),
                 status: Status::Modified,
+                from: None,
             }],
             source: Some(git_source()),
             listed_for: Some(TabId(1)),

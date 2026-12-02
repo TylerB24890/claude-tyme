@@ -16,6 +16,8 @@ pub struct Change {
     pub path: PathBuf,
     pub label: String,
     pub status: Status,
+    /// The path a renamed file had before.
+    pub from: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -96,19 +98,22 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
     let output = match source {
         Source::Git { root, branch } => match against(root, *branch) {
             Some(base) if change.status != Status::Untracked => {
-                let path = path.to_string_lossy();
-                git(
-                    root,
-                    &[
-                        "--literal-pathspecs",
-                        "diff",
-                        "--no-color",
-                        "--no-ext-diff",
-                        &base,
-                        "--",
-                        &path,
-                    ],
-                )
+                let paths: Vec<_> = [Some(path), change.from.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(Path::to_string_lossy)
+                    .collect();
+                let mut args = vec![
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "-M",
+                    &base,
+                    "--",
+                ];
+                args.extend(paths.iter().map(AsRef::as_ref));
+                git(root, &args)
             }
             _ => git_diff(root, &[], &[empty, path]),
         },
@@ -203,6 +208,7 @@ fn parse_name_status(output: &[u8], root: &Path) -> Vec<Change> {
                 path: root.join(&label),
                 label,
                 status,
+                from: None,
             }
         })
         .collect()
@@ -234,10 +240,13 @@ pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
         }
         let code = &entry[..2];
         let label = String::from_utf8_lossy(&entry[3..]).into_owned();
+        let mut from = None;
         let status = match code {
             b"??" => Status::Untracked,
             [b'R', _] | [_, b'R'] => {
-                entries.next();
+                from = entries
+                    .next()
+                    .map(|old| root.join(String::from_utf8_lossy(old).as_ref()));
                 Status::Renamed
             }
             [b'D', _] | [_, b'D'] => Status::Deleted,
@@ -248,6 +257,7 @@ pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
             path: root.join(&label),
             label,
             status,
+            from,
         });
     }
     changes
@@ -373,6 +383,7 @@ fn session_changes(session_dir: &Path, root: &Path, home: &Path) -> Vec<Change> 
                 label: label(&path, root, home),
                 path,
                 status,
+                from: None,
             })
         })
         .collect()
@@ -423,6 +434,7 @@ mod tests {
             path: PathBuf::from(path),
             label: label.to_owned(),
             status,
+            from: None,
         }
     }
 
@@ -436,7 +448,10 @@ mod tests {
                 change("/r/src/a.rs", "src/a.rs", Status::Modified),
                 change("/r/new file.txt", "new file.txt", Status::Untracked),
                 change("/r/gone.rs", "gone.rs", Status::Deleted),
-                change("/r/to.rs", "to.rs", Status::Renamed),
+                Change {
+                    from: Some(PathBuf::from("/r/from.rs")),
+                    ..change("/r/to.rs", "to.rs", Status::Renamed)
+                },
                 change("/r/added.rs", "added.rs", Status::Added),
             ]
         );
