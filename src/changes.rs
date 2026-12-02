@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::editor::open_file::MAX_OPEN_BYTES;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Status {
     Modified,
@@ -69,7 +71,7 @@ pub fn list(source: &Source) -> Vec<Change> {
             )
             .map(|out| parse_status(&out, root))
             .unwrap_or_default();
-            match branch_base(root).filter(|_| *branch) {
+            match branch.then(|| branch_base(root)).flatten() {
                 Some(base) => {
                     let committed = git(
                         root,
@@ -126,7 +128,7 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
     parse_diff(&String::from_utf8_lossy(&output.unwrap_or_default()))
 }
 
-/// Untracked files aren't in git's numbers, so their lines are counted from disk.
+/// Untracked files aren't in git's numbers, so their lines are counted from disk, skipping any too large to open.
 pub fn totals(source: &Source, changes: &[Change]) -> Totals {
     match source {
         Source::Git { root, branch } => {
@@ -134,13 +136,13 @@ pub fn totals(source: &Source, changes: &[Change]) -> Totals {
             let numstat = git(root, &["diff", "--numstat", "--no-ext-diff", &base]);
             let mut sum = parse_numstat(&String::from_utf8_lossy(&numstat.unwrap_or_default()));
             for change in changes.iter().filter(|c| c.status == Status::Untracked) {
-                if let Ok(bytes) = fs::read(&change.path)
+                if fs::metadata(&change.path).is_ok_and(|meta| meta.len() <= MAX_OPEN_BYTES)
+                    && let Ok(bytes) = fs::read(&change.path)
                     && !bytes.contains(&0)
                 {
-                    sum.added += bytes
-                        .split(|b| *b == b'\n')
-                        .filter(|l| !l.is_empty())
-                        .count();
+                    let unterminated = !bytes.is_empty() && !bytes.ends_with(b"\n");
+                    sum.added += bytes.iter().filter(|b| **b == b'\n').count()
+                        + usize::from(unterminated);
                 }
             }
             sum
@@ -521,7 +523,7 @@ mod tests {
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "first"]);
         fs::write(root.join("kept.txt"), "one\n2\nthree\n").unwrap();
-        fs::write(root.join("new.txt"), "a\nb\nc\n").unwrap();
+        fs::write(root.join("new.txt"), "a\n\nc").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
             branch: false,
