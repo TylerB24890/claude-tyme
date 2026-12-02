@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 
@@ -63,16 +64,8 @@ impl Linter {
 fn eslint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
     let report: Value = serde_json::from_str(report).ok()?;
     let messages = report.get(0)?.get("messages")?.as_array()?;
-    let number = |message: &Value, key: &str| message.get(key).and_then(Value::as_u64);
     let found = messages.iter().map(|message| {
-        let line = number(message, "line").unwrap_or(1);
-        let start = number(message, "column").unwrap_or(1).saturating_sub(1) as usize;
-        let end = match number(message, "endColumn") {
-            Some(end) if number(message, "endLine") == Some(line) => {
-                (end as usize).saturating_sub(1)
-            }
-            _ => usize::MAX,
-        };
+        let (line, columns) = span(message);
         Diagnostic {
             source: "eslint",
             severity: if number(message, "severity") == Some(2) {
@@ -80,8 +73,8 @@ fn eslint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
             } else {
                 Severity::Warning
             },
-            line: line.saturating_sub(1) as usize,
-            columns: Some(start..end.max(start + 1)),
+            line,
+            columns: Some(columns),
             message: with_rule(message, "message", "ruleId"),
         }
     });
@@ -92,16 +85,8 @@ fn eslint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
 fn stylelint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
     let report: Value = serde_json::from_str(report).ok()?;
     let warnings = report.get(0)?.get("warnings")?.as_array()?;
-    let number = |warning: &Value, key: &str| warning.get(key).and_then(Value::as_u64);
     let found = warnings.iter().map(|warning| {
-        let line = number(warning, "line").unwrap_or(1);
-        let start = number(warning, "column").unwrap_or(1).saturating_sub(1) as usize;
-        let end = match number(warning, "endColumn") {
-            Some(end) if number(warning, "endLine") == Some(line) => {
-                (end as usize).saturating_sub(1)
-            }
-            _ => usize::MAX,
-        };
+        let (line, columns) = span(warning);
         Diagnostic {
             source: "stylelint",
             severity: if warning.get("severity").and_then(Value::as_str) == Some("error") {
@@ -109,8 +94,8 @@ fn stylelint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
             } else {
                 Severity::Warning
             },
-            line: line.saturating_sub(1) as usize,
-            columns: Some(start..end.max(start + 1)),
+            line,
+            columns: Some(columns),
             message: warning
                 .get("text")
                 .and_then(Value::as_str)
@@ -119,6 +104,21 @@ fn stylelint_diagnostics(report: &str) -> Option<Vec<Diagnostic>> {
         }
     });
     Some(found.collect())
+}
+
+fn number(entry: &Value, key: &str) -> Option<u64> {
+    entry.get(key).and_then(Value::as_u64)
+}
+
+/// The zero-based line and columns of an ESLint or Stylelint entry; one running onto a later line is marked to the end of its first.
+fn span(entry: &Value) -> (usize, Range<usize>) {
+    let line = number(entry, "line").unwrap_or(1);
+    let start = number(entry, "column").unwrap_or(1).saturating_sub(1) as usize;
+    let end = match number(entry, "endColumn") {
+        Some(end) if number(entry, "endLine") == Some(line) => (end as usize).saturating_sub(1),
+        _ => usize::MAX,
+    };
+    (line.saturating_sub(1) as usize, start..end.max(start + 1))
 }
 
 /// phpcs counts a tab as several columns, so its column can't be placed in the text and the whole line is marked.

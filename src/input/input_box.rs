@@ -139,10 +139,13 @@ impl InputBox {
         ctx.input_mut(|i| {
             i.events.retain(|event| {
                 let edited = match event {
-                    egui::Event::Text(typed) => match typed.chars().collect::<Vec<_>>()[..] {
-                        [c] => type_char(&self.text, cursor, c),
-                        _ => None,
-                    },
+                    egui::Event::Text(typed) => {
+                        let mut chars = typed.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) => type_char(&self.text, cursor, c),
+                            _ => None,
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::Backspace,
                         pressed: true,

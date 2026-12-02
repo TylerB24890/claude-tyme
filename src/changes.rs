@@ -367,6 +367,11 @@ fn baseline_path(session_dir: &Path, path: &Path) -> PathBuf {
     session_dir.join(format!("baseline{}", path.display()))
 }
 
+/// The marker the baseline hook leaves for a file Claude created.
+fn created_path(session_dir: &Path, path: &Path) -> PathBuf {
+    session_dir.join(format!("created{}", path.display()))
+}
+
 fn session_changes(session_dir: &Path, root: &Path, home: &Path) -> Vec<Change> {
     let base = session_dir.join("baseline");
     let mut copies = Vec::new();
@@ -375,9 +380,7 @@ fn session_changes(session_dir: &Path, root: &Path, home: &Path) -> Vec<Change> 
         .into_iter()
         .filter_map(|copy| {
             let path = Path::new("/").join(copy.strip_prefix(&base).ok()?);
-            let created = session_dir
-                .join(format!("created{}", path.display()))
-                .exists();
+            let created = created_path(session_dir, &path).exists();
             let status = match fs::read(&path) {
                 Err(_) if created => return None,
                 Err(_) => Status::Deleted,
@@ -733,7 +736,7 @@ mod tests {
         let elsewhere = dir.join("elsewhere");
         let session_dir = dir.join("session");
         let baseline = |path: &Path, text: &str| {
-            let copy = session_dir.join(format!("baseline{}", path.display()));
+            let copy = baseline_path(&session_dir, path);
             fs::create_dir_all(copy.parent().unwrap()).unwrap();
             fs::write(copy, text).unwrap();
         };
@@ -752,7 +755,7 @@ mod tests {
         let created = home.join("notes/new.txt");
         fs::write(&created, "new\n").unwrap();
         baseline(&created, "");
-        let marker = session_dir.join(format!("created{}", created.display()));
+        let marker = created_path(&session_dir, &created);
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(marker, "").unwrap();
 

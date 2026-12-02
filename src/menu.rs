@@ -12,37 +12,8 @@ use crate::input::routing::Shortcut;
 pub struct AppMenu {
     _menu: Menu,
     new_worktree_tab: MenuItem,
-    ids: MenuIds,
+    ids: Vec<(MenuId, Shortcut)>,
     events: Receiver<MenuEvent>,
-}
-
-struct MenuIds {
-    new_tab: MenuId,
-    new_worktree_tab: MenuId,
-    toggle_tree: MenuId,
-    toggle_changes: MenuId,
-    toggle_servers: MenuId,
-    quit: MenuId,
-}
-
-impl MenuIds {
-    fn shortcut(&self, id: &MenuId) -> Option<Shortcut> {
-        if *id == self.new_tab {
-            Some(Shortcut::NewTab)
-        } else if *id == self.new_worktree_tab {
-            Some(Shortcut::NewWorktreeTab)
-        } else if *id == self.toggle_tree {
-            Some(Shortcut::ToggleTree)
-        } else if *id == self.toggle_changes {
-            Some(Shortcut::ToggleChanges)
-        } else if *id == self.toggle_servers {
-            Some(Shortcut::ToggleServers)
-        } else if *id == self.quit {
-            Some(Shortcut::Quit)
-        } else {
-            None
-        }
-    }
 }
 
 impl AppMenu {
@@ -115,14 +86,14 @@ impl AppMenu {
         }));
         Ok(AppMenu {
             _menu: menu,
-            ids: MenuIds {
-                new_tab: new_tab.id().clone(),
-                new_worktree_tab: new_worktree_tab.id().clone(),
-                toggle_tree: toggle_tree.id().clone(),
-                toggle_changes: toggle_changes.id().clone(),
-                toggle_servers: toggle_servers.id().clone(),
-                quit: quit.id().clone(),
-            },
+            ids: vec![
+                (new_tab.id().clone(), Shortcut::NewTab),
+                (new_worktree_tab.id().clone(), Shortcut::NewWorktreeTab),
+                (toggle_tree.id().clone(), Shortcut::ToggleTree),
+                (toggle_changes.id().clone(), Shortcut::ToggleChanges),
+                (toggle_servers.id().clone(), Shortcut::ToggleServers),
+                (quit.id().clone(), Shortcut::Quit),
+            ],
             new_worktree_tab,
             events,
         })
@@ -138,7 +109,12 @@ impl AppMenu {
     pub fn shortcuts(&self) -> Vec<Shortcut> {
         self.events
             .try_iter()
-            .filter_map(|event| self.ids.shortcut(&event.id))
+            .filter_map(|event| {
+                self.ids
+                    .iter()
+                    .find(|(id, _)| *id == event.id)
+                    .map(|&(_, shortcut)| shortcut)
+            })
             .collect()
     }
 }
