@@ -20,4 +20,5 @@ pub mod tab;
 pub mod terminal;
 #[cfg(test)]
 mod test_support;
+pub mod trust;
 pub mod window_buttons;

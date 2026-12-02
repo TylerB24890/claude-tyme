@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::project_tool::{self, has_any, package_has};
@@ -37,6 +37,12 @@ pub struct Formatter {
 }
 
 impl Formatter {
+    pub fn projects(&self) -> impl Iterator<Item = PathBuf> {
+        self.steps
+            .iter()
+            .map(|(_, command)| project_tool::project(command))
+    }
+
     pub fn find(file: &Path, path: Option<&OsStr>) -> Option<Formatter> {
         let extension = project_tool::extension(file)?;
         if extension == "php" {
@@ -212,6 +218,11 @@ mod tests {
         tool(&dir, "node_modules/.bin/prettier", "tr a-z A-Z");
         let formatter = Formatter::find(&dir.join("src/a.js"), None).unwrap();
         assert_eq!(tools(&formatter), [Tool::EslintFix, Tool::Prettier]);
+        assert!(
+            formatter
+                .projects()
+                .all(|project| project == dir.to_path_buf())
+        );
         assert_eq!(formatter.run("broken").unwrap(), "FIXED;");
     }
 

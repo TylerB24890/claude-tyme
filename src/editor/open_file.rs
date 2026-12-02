@@ -35,6 +35,8 @@ pub enum Notice {
     Conflict,
     Merging,
     Error(String),
+    /// The project has its own lint or format tools, which won't run until it is trusted.
+    Untrusted(PathBuf),
 }
 
 #[derive(PartialEq, Debug)]

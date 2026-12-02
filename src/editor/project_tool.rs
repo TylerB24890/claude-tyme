@@ -69,6 +69,18 @@ pub fn stylelint(file: &Path, path: Option<&OsStr>) -> Option<Command> {
     Some(command)
 }
 
+/// The folder whose code a tool runs: the outer of the one holding its program and the one holding its config.
+pub fn project(command: &Command) -> PathBuf {
+    let program = Path::new(command.get_program())
+        .ancestors()
+        .nth(3)
+        .unwrap_or(Path::new("/"));
+    match command.get_current_dir() {
+        Some(config) if program.starts_with(config) => config.to_path_buf(),
+        _ => program.to_path_buf(),
+    }
+}
+
 /// The major version of the npm package installed beside a project tool's program in `node_modules/.bin`.
 pub fn package_major(command: &Command, package: &str) -> Option<u64> {
     let modules = Path::new(command.get_program()).parent()?.parent()?;

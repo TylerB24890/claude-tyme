@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
@@ -15,6 +15,10 @@ pub struct Linter {
 }
 
 impl Linter {
+    pub fn project(&self) -> PathBuf {
+        project_tool::project(&self.command)
+    }
+
     pub fn find(file: &Path, path: Option<&OsStr>) -> Option<Linter> {
         let extension = project_tool::extension(file)?;
         if extension == "php" {

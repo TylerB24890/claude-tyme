@@ -38,6 +38,7 @@ use crate::shell_integration::{self, ShellPaths, submit_bytes, tty_options};
 use crate::terminal::keys::{claude_clear_input, claude_submit};
 use crate::terminal::session::{GridSize, Session};
 use crate::terminal::signals::{ClaudeSignal, Signal};
+use crate::trust::Trust;
 
 const CLAUDE_COMMAND: &str = "claude";
 const CLAUDE_ICON_SIZE: f32 = 18.0;
@@ -142,7 +143,7 @@ impl Tab {
             cwd: dir.to_path_buf(),
             home: home.to_path_buf(),
             repo: repo_info(dir),
-            pane: Pane::default(),
+            pane: Pane::new(Trust::new(support_dir(home).join("trusted-projects"))),
         })
     }
 

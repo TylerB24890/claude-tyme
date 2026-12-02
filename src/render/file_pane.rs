@@ -25,6 +25,8 @@ pub enum PaneAction {
     MergeWithClaude,
     FixWithClaude,
     SendComments,
+    /// Answers whether the project's own tools may run.
+    Trust(bool),
     Close,
 }
 
@@ -276,6 +278,20 @@ fn notice_bar(ui: &mut egui::Ui, notice: &Notice) -> PaneAction {
         }
         Notice::Merging => {
             ui.label("Claude is merging…");
+        }
+        Notice::Untrusted(project) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} has its own lint and format tools. Running them runs the project's code.",
+                    project.display()
+                ));
+                if ui.button("Trust Project").clicked() {
+                    action = PaneAction::Trust(true);
+                }
+                if ui.button("Not Now").clicked() {
+                    action = PaneAction::Trust(false);
+                }
+            });
         }
     }
     ui.separator();

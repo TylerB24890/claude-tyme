@@ -18,6 +18,7 @@ use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
 use crate::render::file_pane::{self, PaneAction};
+use crate::trust::Trust;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long typing has to stop before the project's linter looks at the unsaved text.
@@ -67,9 +68,17 @@ pub struct Pane {
     formats: Vec<Format>,
     lints: Vec<Lint>,
     last_check: Option<Instant>,
+    trust: Trust,
 }
 
 impl Pane {
+    pub fn new(trust: Trust) -> Pane {
+        Pane {
+            trust,
+            ..Pane::default()
+        }
+    }
+
     /// Polls the background work. Returns the merges Claude couldn't finish, as their file and prompt, for the tab to hand over, and whether a formatted file was saved.
     pub fn update(
         &mut self,
@@ -138,10 +147,36 @@ impl Pane {
                     return PaneRequest::SendToClaude(prompt);
                 }
             }
+            PaneAction::Trust(trusted) => {
+                if let Notice::Untrusted(project) =
+                    std::mem::replace(&mut file.notice, Notice::None)
+                {
+                    self.decide_trust(project, trusted);
+                }
+            }
             PaneAction::Close => return PaneRequest::Close,
             PaneAction::None => {}
         }
         PaneRequest::None
+    }
+
+    /// Settles every open file waiting on the project, and lints them again once its tools may run.
+    fn decide_trust(&mut self, project: PathBuf, trusted: bool) {
+        let failed = if trusted {
+            self.trust.trust(&project).err()
+        } else {
+            self.trust.decline(project.clone());
+            None
+        };
+        for file in &mut self.files.files {
+            if file.notice == Notice::Untrusted(project.clone()) {
+                file.notice = Notice::None;
+            }
+            file.lint_due |= trusted;
+        }
+        if let (Some(err), Some(file)) = (failed, self.files.shown_mut()) {
+            file.notice = Notice::Error(format!("Couldn't remember the project: {err}"));
+        }
     }
 
     pub fn start_merge(
@@ -236,6 +271,11 @@ impl Pane {
             let Some(linter) = Linter::find(&file.path, tool_path) else {
                 continue;
             };
+            let project = linter.project();
+            if !self.trust.allows(&project) {
+                ask_trust(&self.trust, file, project);
+                continue;
+            }
             let (ctx, text) = (ctx.clone(), file.text().to_owned());
             self.lints.push(Lint {
                 path: file.path.clone(),
@@ -276,6 +316,16 @@ impl Pane {
             self.save(self.files.shown, session_dir);
             return;
         };
+        if let Some(project) = formatter
+            .projects()
+            .find(|project| !self.trust.allows(project))
+        {
+            self.save(self.files.shown, session_dir);
+            if let Some(file) = self.files.shown_mut() {
+                ask_trust(&self.trust, file, project);
+            }
+            return;
+        }
         let (ctx, text) = (ctx.clone(), file.text().to_owned());
         self.formats.push(Format {
             path: file.path.clone(),
@@ -368,6 +418,12 @@ impl Pane {
     }
 }
 
+fn ask_trust(trust: &Trust, file: &mut OpenFile, project: PathBuf) {
+    if file.notice == Notice::None && !trust.declined(&project) {
+        file.notice = Notice::Untrusted(project);
+    }
+}
+
 fn save_failed(err: &io::Error) -> Notice {
     Notice::Error(format!("Couldn't save: {err}"))
 }
@@ -401,13 +457,37 @@ fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{fixture, open_file};
+    use crate::test_support::{fixture, open_file, tool};
 
     fn conflicted_file(dir: &Path, name: &str) -> OpenFile {
         let mut file = open_file(dir, name, "one\n");
         file.set_text("mine\n");
         std::fs::write(dir.join(name), "theirs\n").unwrap();
         file
+    }
+
+    #[test]
+    fn a_projects_tools_wait_until_it_is_trusted() {
+        let dir = fixture();
+        std::fs::write(dir.join("eslint.config.js"), "").unwrap();
+        tool(
+            &dir,
+            "node_modules/.bin/eslint",
+            "cat >/dev/null; echo '[]'",
+        );
+        let mut pane = Pane::new(Trust::new(dir.join("trusted")));
+        pane.files.files.push(open_file(&dir, "a.js", "let a;\n"));
+        let ctx = egui::Context::default();
+        pane.run_lints(&ctx, None);
+        assert!(pane.lints.is_empty());
+        assert_eq!(
+            pane.files.files[0].notice,
+            Notice::Untrusted(dir.to_path_buf())
+        );
+        pane.decide_trust(dir.to_path_buf(), true);
+        assert_eq!(pane.files.files[0].notice, Notice::None);
+        pane.run_lints(&ctx, None);
+        assert_eq!(pane.lints.len(), 1);
     }
 
     #[test]
