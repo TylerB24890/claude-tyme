@@ -949,6 +949,14 @@ fn paint(
     let brackets = bracket_pair(ui, id, file);
     let caret_on = focused && file.diff.is_none() && caret_visible(ui, id, file);
     let selection_color = ui.visuals().selection.bg_fill;
+    let commented: Vec<(Range<usize>, &str)> = match &file.diff {
+        Some(rows) => file
+            .comments
+            .iter()
+            .filter_map(|comment| Some((review::rows_of(comment, rows)?, comment.text.as_str())))
+            .collect(),
+        None => Vec::new(),
+    };
     let mut measured = Vec::new();
 
     let mut line = layout.line_at(visible.start);
@@ -1077,7 +1085,15 @@ fn paint(
                 paint_bubble(painter, bubble, color);
             }
         }
-        paint_gutter(ui, id, file, layout, line, current == Some(line));
+        paint_gutter(
+            ui,
+            id,
+            file,
+            layout,
+            line,
+            current == Some(line),
+            &commented,
+        );
         line += 1;
     }
     measured
@@ -1091,6 +1107,7 @@ fn paint_gutter(
     layout: &Layout,
     line: usize,
     current: bool,
+    commented: &[(Range<usize>, &str)],
 ) {
     let painter = ui.painter();
     let top = layout.line_top(line);
@@ -1106,7 +1123,7 @@ fn paint_gutter(
         None => STATUS_COLOR,
     };
     let number = egui::pos2(layout.gutter_right() - GUTTER_GAP, top);
-    if let Some(rows) = &file.diff {
+    if file.diff.is_some() {
         let sign = match diff_kind(file, line) {
             Some(LineKind::Added) => "+",
             Some(LineKind::Removed) => "-",
@@ -1121,13 +1138,10 @@ fn paint_gutter(
             color
         };
         painter.text(number, Align2::RIGHT_TOP, sign, layout.font.clone(), color);
-        let notes: Vec<&str> = file
-            .comments
+        let notes: Vec<&str> = commented
             .iter()
-            .filter(|comment| {
-                review::rows_of(comment, rows).is_some_and(|covered| covered.contains(&line))
-            })
-            .map(|comment| comment.text.as_str())
+            .filter(|(covered, _)| covered.contains(&line))
+            .map(|&(_, text)| text)
             .collect();
         if !notes.is_empty() {
             let height = layout.rows(line) as f32 * layout.row_height;

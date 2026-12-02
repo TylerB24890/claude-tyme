@@ -33,6 +33,8 @@ pub struct CommandPalette {
     query: String,
     selected: usize,
     entries: Vec<Entry>,
+    /// The files matching the query, ranked again only when the query or the entries change.
+    files: Vec<Match>,
     loading: Option<Receiver<Vec<Entry>>>,
     in_repo: bool,
     capped: bool,
@@ -75,8 +77,7 @@ impl CommandPalette {
             ui.ctx().request_repaint_after(LOADING_REPAINT);
         }
         let actions = matching(&self.query, has_file, in_repo);
-        let files = file_matches(&self.entries, &self.query);
-        let total = actions.len() + files.len();
+        let total = actions.len() + self.files.len();
 
         let (up, down, enter, close) = ui.ctx().input_mut(|i| {
             (
@@ -119,6 +120,7 @@ impl CommandPalette {
         input.request_focus();
         if input.changed() {
             self.selected = 0;
+            self.files = file_matches(&self.entries, &self.query);
         }
         let scroll = self.selected != before || input.changed();
 
@@ -131,7 +133,7 @@ impl CommandPalette {
                     .show(ui, |ui| {
                         ui.set_width(width - 12.0);
                         let mut clicked = action_rows(ui, &actions, self.selected, &font);
-                        if !files.is_empty() {
+                        if !self.files.is_empty() {
                             if !actions.is_empty() {
                                 ui.separator();
                             }
@@ -139,7 +141,7 @@ impl CommandPalette {
                             let file = file_rows(
                                 ui,
                                 &self.entries,
-                                &files,
+                                &self.files,
                                 selected.unwrap_or(usize::MAX),
                                 scroll && selected.is_some(),
                                 &font,
@@ -148,7 +150,7 @@ impl CommandPalette {
                         }
                         let note = if total == 0 {
                             Some("No matches")
-                        } else if self.capped && !files.is_empty() {
+                        } else if self.capped && !self.files.is_empty() {
                             Some("Showing the first 10,000 files.")
                         } else {
                             None
@@ -174,7 +176,7 @@ impl CommandPalette {
         let picked = match actions.get(index) {
             Some((action, _)) => Chosen::Action(action.shortcut),
             None => {
-                let found = files.get(index - actions.len())?;
+                let found = self.files.get(index - actions.len())?;
                 Chosen::File(self.entries[found.entry].path.clone())
             }
         };
@@ -188,8 +190,9 @@ impl CommandPalette {
         };
         match receiver.try_recv() {
             Ok(entries) => {
-                self.capped = capped(&entries, self.in_repo);
                 self.entries = files_only(entries);
+                self.capped = capped(&self.entries, self.in_repo);
+                self.files = file_matches(&self.entries, &self.query);
                 self.loading = None;
             }
             Err(TryRecvError::Disconnected) => self.loading = None,
@@ -236,8 +239,8 @@ fn files_only(entries: Vec<Entry>) -> Vec<Entry> {
         .collect()
 }
 
-fn capped(entries: &[Entry], in_repo: bool) -> bool {
-    !in_repo && entries.iter().filter(|e| !e.path.ends_with('/')).count() == WALK_LIMIT
+fn capped(files: &[Entry], in_repo: bool) -> bool {
+    !in_repo && files.len() == WALK_LIMIT
 }
 
 /// Files are only listed once something is typed, so the actions lead an empty search.
@@ -311,10 +314,8 @@ mod tests {
     #[test]
     fn capped_only_outside_a_repo_at_the_walk_limit() {
         let files: Vec<Entry> = (0..WALK_LIMIT).map(|i| entry(&format!("f{i}"))).collect();
-        let mut with_folder = files.clone();
-        with_folder.push(entry("d/"));
-        assert!(capped(&with_folder, false));
-        assert!(!capped(&with_folder, true));
+        assert!(capped(&files, false));
+        assert!(!capped(&files, true));
         assert!(!capped(&files[1..], false));
     }
 
