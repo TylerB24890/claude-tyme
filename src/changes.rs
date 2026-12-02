@@ -1,4 +1,3 @@
-// temporary test change, revert me
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
