@@ -38,19 +38,15 @@ fn run_signal_with(event: &str, inside_claude_tyme: bool, input: &str) -> (Strin
     )
 }
 
+fn sequence(body: &str) -> String {
+    format!(r#"{{"terminalSequence":"\u001b]777;claude-tyme;claude;{body}\u0007"}}"#) + "\n"
+}
+
 #[test]
 fn signal_outputs_terminal_sequence_inside_claude_tyme() {
     let (stdout, success) = run_signal("permission", true);
     assert!(success);
-    assert_eq!(
-        stdout,
-        r#"{"terminalSequence":"\u001b]777;claude-tyme;claude;permission\u0007"}"#.to_owned()
-            + "\n"
-    );
-}
-
-fn sequence(body: &str) -> String {
-    format!(r#"{{"terminalSequence":"\u001b]777;claude-tyme;claude;{body}\u0007"}}"#) + "\n"
+    assert_eq!(stdout, sequence("permission"));
 }
 
 #[test]
@@ -72,6 +68,14 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     assert_eq!(
         run_signal_with("permission", true, edit).0,
         sequence("permission;Edit: /p/a b.rs")
+    );
+    let long = format!(
+        r#"{{"tool_name":"Bash","tool_input":{{"command":"echo one\n{}"}}}}"#,
+        "x".repeat(100)
+    );
+    assert_eq!(
+        run_signal_with("permission", true, &long).0,
+        sequence(&format!("permission;Bash: echo one {}", "x".repeat(65)))
     );
 }
 
@@ -231,6 +235,14 @@ fn baseline_skips_files_in_a_git_repo() {
     assert!(status.success());
     run_baseline(&scratch.work().join("sub/c.txt"), Some(&scratch.session()));
     assert!(!scratch.session().join("baseline").exists());
+}
+
+#[test]
+fn baseline_ignores_a_path_that_climbs_out() {
+    let scratch = Scratch::new();
+    run_baseline(Path::new("/../../escape.txt"), Some(&scratch.session()));
+    assert!(!scratch.session().join("baseline").exists());
+    assert!(!scratch.0.path().join("escape.txt").exists());
 }
 
 #[test]

@@ -15,7 +15,7 @@ case "$name" in
     ;;
   permission)
     preview=$(field tool_input.command || field tool_input.file_path || field tool_input.url || field tool_input.pattern)
-    detail=$(printf '%s' "$(field tool_name)${preview:+: $preview}" | cut -c1-80)
+    detail=$(printf '%s' "$(field tool_name)${preview:+: $preview}" | tr '\n\t' '  ' | cut -c1-80)
     ;;
   stop-failure)
     detail=$(field error)
