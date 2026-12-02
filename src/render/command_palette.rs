@@ -78,15 +78,17 @@ impl CommandPalette {
         let files = file_matches(&self.entries, &self.query);
         let total = actions.len() + files.len();
 
-        let (up, down, enter, escape) = ui.ctx().input_mut(|i| {
+        let (up, down, enter, close) = ui.ctx().input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::Enter),
-                i.consume_key(Modifiers::NONE, Key::Escape),
+                i.consume_key(Modifiers::NONE, Key::Escape)
+                    || i.consume_key(Modifiers::COMMAND, Key::K)
+                    || i.consume_key(Modifiers::COMMAND, Key::P),
             )
         });
-        if escape {
+        if close {
             self.open = false;
             return None;
         }

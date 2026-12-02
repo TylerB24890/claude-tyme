@@ -173,9 +173,8 @@ pub fn shortcut(key: Key, mods: Modifiers) -> Option<Shortcut> {
     match key {
         Key::T => Some(Shortcut::NewTab),
         Key::W => Some(Shortcut::CloseTab),
-        Key::P => Some(Shortcut::OpenPalette),
+        Key::P | Key::K => Some(Shortcut::OpenPalette),
         Key::S => Some(Shortcut::Save),
-        Key::K => Some(Shortcut::OpenPalette),
         _ => digits
             .iter()
             .position(|digit| *digit == key)

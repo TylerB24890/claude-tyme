@@ -284,9 +284,7 @@ impl App {
                 }
             }
             Shortcut::OpenPalette => {
-                if self.commands.is_open() {
-                    self.commands.close();
-                } else if let Some(tab) = self.tabs.get(&self.active) {
+                if let Some(tab) = self.tabs.get(&self.active) {
                     self.commands.open(tab.list_files().1, tab.in_repo());
                 }
             }
