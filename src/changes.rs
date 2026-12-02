@@ -532,10 +532,13 @@ mod tests {
         let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("kept.txt"), "one\n").unwrap();
+        fs::write(root.join("old.txt"), "a\nb\nc\nd\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "first"]);
         fs::write(root.join("kept.txt"), "two\n").unwrap();
         fs::write(root.join("new.txt"), "a\nb\n").unwrap();
+        git(&root, &["mv", "old.txt", "moved.txt"]);
+        fs::write(root.join("moved.txt"), "a\nb\nc\nD\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
             branch: false,
@@ -549,6 +552,14 @@ mod tests {
                     "kept.txt",
                     Status::Modified
                 ),
+                Change {
+                    from: Some(root.join("old.txt")),
+                    ..change(
+                        root.join("moved.txt").to_str().unwrap(),
+                        "moved.txt",
+                        Status::Renamed,
+                    )
+                },
                 change(
                     root.join("new.txt").to_str().unwrap(),
                     "new.txt",
@@ -562,6 +573,17 @@ mod tests {
         );
         assert_eq!(
             kinds(&diff(&source, &changes[1])),
+            vec![
+                LineKind::Hunk,
+                LineKind::Context,
+                LineKind::Context,
+                LineKind::Context,
+                LineKind::Removed,
+                LineKind::Added
+            ]
+        );
+        assert_eq!(
+            kinds(&diff(&source, &changes[2])),
             vec![LineKind::Hunk, LineKind::Added, LineKind::Added]
         );
     }
