@@ -7,20 +7,28 @@ pub const WALK_LIMIT: usize = 10_000;
 
 pub fn list(root: &Path, in_repo: bool) -> Vec<String> {
     in_repo
-        .then(|| git_files(root))
+        .then(|| git_files(root, &["--cached"]))
         .flatten()
         .unwrap_or_else(|| walk(root, WALK_LIMIT))
 }
 
-fn git_files(root: &Path) -> Option<Vec<String>> {
+/// Ignored folders end in `/` and stand for everything inside them. Git also lists an ignored folder that sits inside another one, so those are dropped.
+pub fn ignored(root: &Path) -> Vec<String> {
+    let mut paths = git_files(root, &["--ignored", "--directory"]).unwrap_or_default();
+    let dirs: Vec<String> = paths.iter().filter(|p| p.ends_with('/')).cloned().collect();
+    paths.retain(|path| {
+        !dirs
+            .iter()
+            .any(|dir| path != dir && path.starts_with(dir.as_str()))
+    });
+    paths
+}
+
+fn git_files(root: &Path, args: &[&str]) -> Option<Vec<String>> {
     let output = Command::new("git")
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])
+        .arg("ls-files")
+        .args(args)
+        .args(["--others", "--exclude-standard", "-z"])
         .current_dir(root)
         .output()
         .ok()?;
@@ -98,11 +106,16 @@ mod tests {
         let root = fixture();
         git(&root, &["init", "-q"]);
         fs::create_dir_all(root.join("target")).unwrap();
-        fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::write(root.join("target/out"), "").unwrap();
         fs::write(root.join("main.rs"), "").unwrap();
+        fs::create_dir_all(root.join("docs/inner")).unwrap();
+        fs::write(root.join("docs/inner/a"), "").unwrap();
+        fs::write(root.join(".gitignore"), "target/\ndocs/inner\n").unwrap();
         let mut files = list(&root, true);
         files.sort();
         assert_eq!(files, vec![".gitignore", "main.rs"]);
+        let mut ignored = ignored(&root);
+        ignored.sort();
+        assert_eq!(ignored, vec!["docs/", "target/"]);
     }
 }

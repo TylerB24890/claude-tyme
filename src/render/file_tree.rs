@@ -66,6 +66,7 @@ pub fn show(
             let color = match status {
                 Some(status) => status_mark(status).1,
                 None if changed_dirs.contains(path.as_path()) => CHANGED_FOLDER,
+                None if node.ignored => STATUS_COLOR,
                 None => TEXT,
             };
             let dot = if unsaved.contains(&path.as_path()) {
