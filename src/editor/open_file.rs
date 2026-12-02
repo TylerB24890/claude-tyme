@@ -472,15 +472,16 @@ impl OpenFiles {
 
     /// Replaces the file's earlier diff view or an unedited preview, so diffs don't pile up.
     pub fn open_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
-        let mut file = OpenFile::diff_view(path.clone(), label, diff);
         if let Some(index) = self.diff_position(&path) {
-            file.comments = std::mem::take(&mut self.files[index].comments);
+            self.refresh_diff(path, label, diff);
+            self.shown = index;
+            return;
         }
-        let replaced = self.diff_position(&path).or_else(|| {
-            self.files
-                .iter()
-                .position(|open| open.preview && !open.dirty())
-        });
+        let file = OpenFile::diff_view(path, label, diff);
+        let replaced = self
+            .files
+            .iter()
+            .position(|open| open.preview && !open.dirty());
         match replaced {
             Some(index) => {
                 self.files[index] = file;
@@ -491,6 +492,16 @@ impl OpenFiles {
                 self.shown = self.files.len() - 1;
             }
         }
+    }
+
+    /// Replaces a diff that is still open, keeping its comments, without bringing it to the front.
+    pub fn refresh_diff(&mut self, path: PathBuf, label: String, diff: Diff) {
+        let Some(index) = self.diff_position(&path) else {
+            return;
+        };
+        let mut file = OpenFile::diff_view(path, label, diff);
+        file.comments = std::mem::take(&mut self.files[index].comments);
+        self.files[index] = file;
     }
 
     pub fn open(&mut self, path: PathBuf, label: String, preview: bool) -> io::Result<()> {

@@ -16,6 +16,8 @@ pub struct Opened {
     pub path: PathBuf,
     pub label: String,
     pub diff: Diff,
+    /// Read again for a refresh, so it only updates the diff if it is still open.
+    pub refreshed: bool,
 }
 
 type Listed = (Vec<Change>, Totals);
@@ -33,7 +35,7 @@ pub struct ChangesPanel {
     /// The tab the list belongs to, so switching tabs reads it again.
     listed_for: Option<TabId>,
     listing: Option<(TabId, Source, Receiver<Listed>)>,
-    diffing: Vec<(TabId, Change, Receiver<Diff>)>,
+    diffing: Vec<(TabId, Change, bool, Receiver<Diff>)>,
 }
 
 impl ChangesPanel {
@@ -89,7 +91,7 @@ impl ChangesPanel {
                 .and_then(|path| self.changes.iter().find(|change| change.path == path))
                 .cloned()
             {
-                self.request_diff(ctx, tab, change);
+                self.request_diff(ctx, tab, change, true);
             }
         }
         self.take_diff()
@@ -97,11 +99,11 @@ impl ChangesPanel {
 
     pub fn choose(&mut self, ctx: &egui::Context, tab: TabId, index: usize) {
         if let Some(change) = self.changes.get(index).cloned() {
-            self.request_diff(ctx, tab, change);
+            self.request_diff(ctx, tab, change, false);
         }
     }
 
-    fn request_diff(&mut self, ctx: &egui::Context, tab: TabId, change: Change) {
+    fn request_diff(&mut self, ctx: &egui::Context, tab: TabId, change: Change, refreshed: bool) {
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -112,18 +114,19 @@ impl ChangesPanel {
             repaint.request_repaint();
             diff
         });
-        self.diffing.push((tab, change, receiver));
+        self.diffing.push((tab, change, refreshed, receiver));
     }
 
     fn take_diff(&mut self) -> Option<Opened> {
         for index in 0..self.diffing.len() {
-            if let Ok(diff) = self.diffing[index].2.try_recv() {
-                let (tab, change, _) = self.diffing.remove(index);
+            if let Ok(diff) = self.diffing[index].3.try_recv() {
+                let (tab, change, refreshed, _) = self.diffing.remove(index);
                 return Some(Opened {
                     tab,
                     path: change.path,
                     label: change.label,
                     diff,
+                    refreshed,
                 });
             }
         }

@@ -188,7 +188,9 @@ impl App {
                             self.changes.mark_due();
                         }
                     }
-                    TabEvent::ToolDone if *id == self.active => self.changes.mark_due(),
+                    TabEvent::ToolDone | TabEvent::Saved if *id == self.active => {
+                        self.changes.mark_due()
+                    }
                     TabEvent::Attention if !ctx.input(|i| i.focused) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                             egui::UserAttentionType::Informational,
@@ -527,8 +529,12 @@ impl App {
         if let Some(opened) = opened
             && let Some(tab) = self.tabs.get_mut(&opened.tab)
         {
-            tab.files_mut()
-                .open_diff(opened.path, opened.label, opened.diff);
+            let files = tab.files_mut();
+            if opened.refreshed {
+                files.refresh_diff(opened.path, opened.label, opened.diff);
+            } else {
+                files.open_diff(opened.path, opened.label, opened.diff);
+            }
         }
         if !self.changes.open {
             return;

@@ -24,8 +24,10 @@ pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> O
     let top = center - HEADER_BUTTON / 2.0;
     let bottom = center + HEADER_BUTTON / 2.0;
     let mut chosen = None;
+    let fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let inset = if fullscreen { EDGE } else { WINDOW_BUTTONS };
     let left = egui::Rect::from_min_max(
-        egui::pos2(bar.left() + WINDOW_BUTTONS, top),
+        egui::pos2(bar.left() + inset, top),
         egui::pos2(bar.center().x, bottom),
     );
     ui.scope_builder(

@@ -70,18 +70,18 @@ pub struct Pane {
 }
 
 impl Pane {
-    /// Polls the background work. Returns the merges Claude couldn't finish, as their file and prompt, for the tab to hand over.
+    /// Polls the background work. Returns the merges Claude couldn't finish, as their file and prompt, for the tab to hand over, and whether a formatted file was saved.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
         tool_path: Option<&OsStr>,
         session_dir: &Path,
-    ) -> Vec<(PathBuf, String)> {
+    ) -> (Vec<(PathBuf, String)>, bool) {
         self.check_files(ctx);
         let failed = self.finish_merges();
-        self.finish_formats(session_dir);
+        let saved = self.finish_formats(session_dir);
         self.run_lints(ctx, tool_path);
-        failed
+        (failed, saved)
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, id: TabId, font: egui::FontId) -> PaneRequest {
@@ -295,7 +295,8 @@ impl Pane {
     }
 
     /// The file is saved either way. A formatted result is dropped when the text was edited while the formatter ran.
-    fn finish_formats(&mut self, session_dir: &Path) {
+    fn finish_formats(&mut self, session_dir: &Path) -> bool {
+        let mut saved = false;
         for format in std::mem::take(&mut self.formats) {
             let formatted = match format.formatted.try_recv() {
                 Ok(formatted) => formatted,
@@ -318,6 +319,7 @@ impl Pane {
                 Err(reason) => Some(reason),
             };
             self.save(index, session_dir);
+            saved = true;
             let file = &mut self.files.files[index];
             if let Some(reason) = failed
                 && file.notice == Notice::None
@@ -325,6 +327,7 @@ impl Pane {
                 file.notice = Notice::Error(format!("Saved without formatting: {reason}"));
             }
         }
+        saved
     }
 
     fn check_files(&mut self, ctx: &egui::Context) {

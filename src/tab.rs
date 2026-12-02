@@ -49,6 +49,7 @@ pub enum TabEvent {
     Attention,
     FilesChanged,
     ToolDone,
+    Saved,
 }
 
 pub struct Tab {
@@ -254,12 +255,15 @@ impl Tab {
         if let Ok(entries) = self.claude_history_load.try_recv() {
             self.claude_history = History::new(entries);
         }
-        let failed = self
-            .pane
-            .update(ctx, self.tool_path.as_deref(), &self.paths.session_dir);
+        let (failed, saved) =
+            self.pane
+                .update(ctx, self.tool_path.as_deref(), &self.paths.session_dir);
         for (path, prompt) in failed {
             let handed = self.hand_to_claude(ctx, prompt);
             self.pane.merge_failed(&path, handed);
+        }
+        if saved {
+            tab_events.push(TabEvent::Saved);
         }
         tab_events
     }

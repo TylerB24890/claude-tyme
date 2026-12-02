@@ -534,7 +534,9 @@ pub fn tab_row(
                     } else {
                         CLAUDE
                     };
-                    ui.add(egui::Label::new(RichText::new(note).size(12.0).color(color)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(note).size(12.0).color(color)).truncate(),
+                    );
                 } else if let Some(branch) = &row.branch {
                     ui.add(
                         egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
