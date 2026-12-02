@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +19,14 @@ static SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub struct ShellPaths {
     pub zsh_dir: PathBuf,
     pub session_dir: PathBuf,
+    /// The secret the shell's marks in the terminal output carry, so printed output can't fake them.
+    pub token: String,
+}
+
+impl ShellPaths {
+    pub fn events(&self) -> PathBuf {
+        self.session_dir.join("claude-events")
+    }
 }
 
 impl Drop for ShellPaths {
@@ -31,10 +41,22 @@ pub fn install(base: &Path) -> io::Result<ShellPaths> {
     write_atomic(&zsh_dir.join(".zshenv"), ZSHENV)?;
     write_atomic(&zsh_dir.join("integration.zsh"), INTEGRATION)?;
 
-    Ok(ShellPaths {
+    let paths = ShellPaths {
         zsh_dir,
         session_dir: create_session_dir(&std::env::temp_dir())?,
-    })
+        token: random_token(),
+    };
+    let fifo = CString::new(paths.events().into_os_string().into_vec())?;
+    if unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(paths)
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A zsh starting in another tab may be reading this file, so it is replaced by a rename instead of rewritten in place.
@@ -94,6 +116,7 @@ pub fn tty_options(
         ("ZDOTDIR".to_owned(), zsh_dir.clone()),
         ("CLAUDE_TYME_ZSH_DIR".to_owned(), zsh_dir),
         ("CLAUDE_TYME".to_owned(), "1".to_owned()),
+        ("CLAUDE_TYME_TOKEN".to_owned(), paths.token.clone()),
         (
             "CLAUDE_TYME_DIR".to_owned(),
             paths.session_dir.display().to_string(),
@@ -132,11 +155,13 @@ pub fn submit_bytes(paths: &ShellPaths, text: &str) -> io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::test_support::fixture;
+    use std::os::unix::fs::FileTypeExt;
 
     fn paths() -> ShellPaths {
         ShellPaths {
             zsh_dir: "/z".into(),
             session_dir: "/s".into(),
+            token: "t".into(),
         }
     }
 
@@ -164,6 +189,8 @@ mod tests {
         let paths = install(&support).unwrap();
         let dir = paths.session_dir.clone();
         assert!(dir.is_dir());
+        assert!(fs::metadata(paths.events()).unwrap().file_type().is_fifo());
+        assert_eq!(paths.token.len(), 32);
         drop(paths);
         assert!(!dir.exists());
     }

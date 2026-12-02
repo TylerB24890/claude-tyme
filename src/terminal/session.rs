@@ -1,7 +1,8 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::DerefMut;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
@@ -15,12 +16,13 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Pty};
 use alacritty_terminal::vte::ansi::Processor;
 
-use crate::terminal::signals::{Signal, SignalScanner};
+use crate::terminal::signals::{Signal, SignalScanner, parse_claude_event};
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 const KILL_AFTER: Duration = Duration::from_secs(2);
 const EXIT_POLL: Duration = Duration::from_millis(20);
+const EVENTS_POLL_MS: i32 = 500;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GridSize {
@@ -81,7 +83,14 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn spawn(options: &tty::Options, size: GridSize, waker: Waker) -> io::Result<Session> {
+    /// Shell marks are read from the terminal output when they carry `token`; Claude's hook events from the `claude_events` FIFO, when there is one.
+    pub fn spawn(
+        options: &tty::Options,
+        size: GridSize,
+        waker: Waker,
+        token: &str,
+        claude_events: &Path,
+    ) -> io::Result<Session> {
         let pty = tty::new(options, size.into(), 0)?;
         set_blocking(pty.file())?;
 
@@ -98,7 +107,19 @@ impl Session {
         let reader = pty.file().try_clone()?;
         let reader_emulator = emulator.clone();
         let (signal_tx, signals) = mpsc::channel();
-        thread::spawn(move || read_loop(reader, reader_emulator, event_tx, signal_tx, waker));
+        if let Ok(fifo) = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(claude_events)
+        {
+            let path = claude_events.to_path_buf();
+            let (signals, waker) = (signal_tx.clone(), waker.clone());
+            thread::spawn(move || read_claude_events(fifo, &path, signals, waker));
+        }
+        let scanner = SignalScanner::new(token);
+        thread::spawn(move || {
+            read_loop(reader, reader_emulator, event_tx, signal_tx, scanner, waker)
+        });
 
         let writer = pty.file().try_clone()?;
         let (input, input_rx) = mpsc::channel();
@@ -174,9 +195,9 @@ fn read_loop(
     emulator: Arc<FairMutex<Emulator>>,
     events: Sender<Event>,
     signals: Sender<Signal>,
+    mut scanner: SignalScanner,
     waker: Waker,
 ) {
-    let mut scanner = SignalScanner::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match file.read(&mut buf) {
@@ -197,6 +218,33 @@ fn read_loop(
     }
     let _ = events.send(Event::Exit);
     waker();
+}
+
+/// The FIFO is opened for writing as well as reading, so it never reports an end; the loop stops once the FIFO is removed with the tab's session folder.
+fn read_claude_events(mut fifo: File, path: &Path, signals: Sender<Signal>, waker: Waker) {
+    let mut pending = Vec::new();
+    let mut buf = [0u8; 4096];
+    while path.exists() {
+        let mut poll = libc::pollfd {
+            fd: fifo.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, EVENTS_POLL_MS) } <= 0 {
+            continue;
+        }
+        let Ok(n) = fifo.read(&mut buf) else {
+            continue;
+        };
+        pending.extend_from_slice(&buf[..n]);
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            if let Some(signal) = parse_claude_event(&String::from_utf8_lossy(&line[..end])) {
+                let _ = signals.send(signal);
+            }
+        }
+        waker();
+    }
 }
 
 fn write_loop(mut file: File, input: Receiver<Vec<u8>>) {

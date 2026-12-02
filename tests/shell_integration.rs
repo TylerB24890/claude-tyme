@@ -8,7 +8,7 @@ use std::time::Duration;
 use claude_tyme::input::highlight::load_names;
 use claude_tyme::shell_integration::{ShellPaths, install, submit_bytes, tty_options};
 use claude_tyme::terminal::session::{GridSize, Session};
-use claude_tyme::terminal::signals::Signal;
+use claude_tyme::terminal::signals::{ClaudeSignal, Signal};
 use tempfile::TempDir;
 
 use common::{screen_text, wait_until};
@@ -48,6 +48,8 @@ impl TestShell {
             &tty_options(&paths, &parent_env, &home),
             size,
             Arc::new(|| {}),
+            &paths.token,
+            &paths.events(),
         )
         .unwrap();
         let mut shell = TestShell {
@@ -87,9 +89,25 @@ impl TestShell {
 }
 
 #[test]
-fn prompt_and_cwd_signals_arrive() {
+fn the_prompt_follows_the_folder_written() {
     let shell = TestShell::start("");
-    assert!(shell.seen.contains(&Signal::Cwd(shell.home.clone())));
+    let cwd = std::fs::read_to_string(shell.paths.session_dir.join("cwd")).unwrap();
+    assert_eq!(cwd, format!("{}\n", shell.home.display()));
+}
+
+#[test]
+fn claude_events_arrive_through_the_fifo_but_printed_marks_do_not() {
+    let mut shell = TestShell::start("");
+    shell.submit("printf '\\033]777;claude-tyme;submitted\\007'; printf 'stop\\n' > \"$CLAUDE_TYME_DIR/claude-events\"");
+    shell.wait_for(|s| *s == Signal::Claude(ClaudeSignal::Stop, String::new()));
+    assert_eq!(
+        shell
+            .seen
+            .iter()
+            .filter(|s| **s == Signal::Submitted)
+            .count(),
+        1
+    );
 }
 
 #[test]

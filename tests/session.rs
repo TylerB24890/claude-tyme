@@ -1,5 +1,6 @@
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,14 @@ fn spawn(program: &str, args: &[&str]) -> Session {
         cell_width: 8,
         cell_height: 16,
     };
-    Session::spawn(&options, size, Arc::new(|| {})).unwrap()
+    Session::spawn(
+        &options,
+        size,
+        Arc::new(|| {}),
+        "t0k",
+        Path::new("/nonexistent"),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -55,7 +63,10 @@ fn resize_reaches_child() {
 
 #[test]
 fn signals_reach_session() {
-    let session = spawn("/usr/bin/printf", &["\\033]777;claude-tyme;prompt\\007hi"]);
+    let session = spawn(
+        "/usr/bin/printf",
+        &["\\033]777;claude-tyme;t0k;prompt\\007hi"],
+    );
     wait_until(|| session.signals().contains(&Signal::Prompt));
 }
 

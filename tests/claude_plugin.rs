@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -13,10 +13,26 @@ fn run_signal(event: &str, inside_claude_tyme: bool) -> (String, bool) {
     run_signal_with(event, inside_claude_tyme, "{}")
 }
 
+/// Runs the hook against a real events FIFO and returns what it wrote there.
 fn run_signal_with(event: &str, inside_claude_tyme: bool, input: &str) -> (String, bool) {
+    let session = TempDir::with_prefix("claude-tyme-").unwrap();
+    let events = session.path().join("claude-events");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&events)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut fifo = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&events)
+        .unwrap();
     let mut command = Command::new(plugin_dir().join("scripts/signal.sh"));
     command
         .arg(event)
+        .env("CLAUDE_TYME_DIR", session.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     if inside_claude_tyme {
@@ -25,28 +41,29 @@ fn run_signal_with(event: &str, inside_claude_tyme: bool, input: &str) -> (Strin
         command.env_remove("CLAUDE_TYME");
     }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     let output = child.wait_with_output().unwrap();
-    (
-        String::from_utf8(output.stdout).unwrap(),
-        output.status.success(),
-    )
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+    fifo.write_all(b"end\n").unwrap();
+    let mut written = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !written.ends_with(b"end\n") {
+        let n = fifo.read(&mut buf).unwrap();
+        written.extend_from_slice(&buf[..n]);
+    }
+    written.truncate(written.len() - 4);
+    (String::from_utf8(written).unwrap(), output.status.success())
 }
 
 fn sequence(body: &str) -> String {
-    format!(r#"{{"terminalSequence":"\u001b]777;claude-tyme;claude;{body}\u0007"}}"#) + "\n"
+    format!("{body}\n")
 }
 
 #[test]
-fn signal_outputs_terminal_sequence_inside_claude_tyme() {
-    let (stdout, success) = run_signal("permission", true);
+fn signal_writes_the_event_inside_claude_tyme() {
+    let (written, success) = run_signal("permission", true);
     assert!(success);
-    assert_eq!(stdout, sequence("permission"));
+    assert_eq!(written, sequence("permission"));
 }
 
 #[test]
@@ -67,7 +84,7 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/p/a \"b\".rs"}}"#;
     assert_eq!(
         run_signal_with("permission", true, edit).0,
-        sequence("permission;Edit: /p/a b.rs")
+        sequence("permission;Edit: /p/a \"b\".rs")
     );
     let long = format!(
         r#"{{"tool_name":"Bash","tool_input":{{"command":"echo one\n{}"}}}}"#,
@@ -101,9 +118,9 @@ fn a_failure_signal_carries_its_reason() {
 
 #[test]
 fn signal_is_silent_outside_claude_tyme() {
-    let (stdout, success) = run_signal("permission", false);
+    let (written, success) = run_signal("permission", false);
     assert!(success);
-    assert_eq!(stdout, "");
+    assert_eq!(written, "");
 }
 
 #[test]

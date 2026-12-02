@@ -108,7 +108,13 @@ impl Tab {
             .collect();
         let paths = shell_integration::install(&support_dir(home))?;
         let options = tty_options(&paths, &parent_env, dir);
-        let session = Session::spawn(&options, size, Arc::new(move || ctx.request_repaint()))?;
+        let session = Session::spawn(
+            &options,
+            size,
+            Arc::new(move || ctx.request_repaint()),
+            &paths.token,
+            &paths.events(),
+        )?;
 
         Ok(Tab {
             id,
@@ -180,6 +186,9 @@ impl Tab {
                 Signal::Prompt => {
                     self.names = load_names(&self.paths.session_dir.join("names"));
                     self.tool_path = load_path(&self.paths.session_dir.join("path"));
+                    if let Some(cwd) = load_path(&self.paths.session_dir.join("cwd")) {
+                        self.cwd = cwd.into();
+                    }
                     self.launching = false;
                     self.claude_dir = None;
                     if let Some(command) = self.pending_claude.take()
@@ -188,7 +197,6 @@ impl Tab {
                         self.launching = true;
                     }
                 }
-                Signal::Cwd(path) => self.cwd = path.clone(),
                 Signal::Submitted => self.submit_pending = false,
                 Signal::Claude(ClaudeSignal::SessionStart, dir) => {
                     self.launching = false;
@@ -200,7 +208,7 @@ impl Tab {
                 }
                 _ => {}
             }
-            if matches!(signal, Signal::Prompt | Signal::Cwd(_)) {
+            if signal == Signal::Prompt {
                 self.repo = repo_info(&self.cwd);
             }
             if let Some(note) = activity::note(&signal) {
@@ -210,7 +218,6 @@ impl Tab {
             files_changed |= matches!(
                 signal,
                 Signal::Prompt
-                    | Signal::Cwd(_)
                     | Signal::Claude(
                         ClaudeSignal::SessionStart | ClaudeSignal::Stop | ClaudeSignal::Paused,
                         _

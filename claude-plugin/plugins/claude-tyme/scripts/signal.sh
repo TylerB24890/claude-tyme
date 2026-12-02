@@ -1,5 +1,7 @@
 #!/bin/sh
 [ -n "$CLAUDE_TYME" ] || exit 0
+events="$CLAUDE_TYME_DIR/claude-events"
+[ -p "$events" ] || exit 0
 input=$(cat)
 field() {
   printf '%s' "$input" | plutil -extract "$1" raw -o - - 2>/dev/null
@@ -21,5 +23,6 @@ case "$name" in
     detail=$(field error)
     ;;
 esac
-detail=$(printf '%s' "$detail" | tr -d '\000-\037"\\')
-printf '{"terminalSequence":"\\u001b]777;claude-tyme;claude;%s%s\\u0007"}\n' "$name" "${detail:+;$detail}"
+detail=$(printf '%s' "$detail" | tr -d '\000-\037')
+exec 3<>"$events"
+printf '%s%s\n' "$name" "${detail:+;$detail}" >&3
