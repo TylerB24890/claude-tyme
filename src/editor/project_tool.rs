@@ -1,8 +1,13 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
+
+const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 
 const PHPCS_CONFIGS: [&str; 4] = [
     ".phpcs.xml",
@@ -104,12 +109,15 @@ pub fn phpcs(file: &Path, program: &str, args: &[&str], path: Option<&OsStr>) ->
     Some(command)
 }
 
+/// A tool that hangs is killed with its whole process group, so it can't hold a file's save or lint forever.
 pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = command.spawn()?;
+    let group = child.id() as libc::pid_t;
     let mut stdin = child.stdin.take();
     let input = input.to_owned();
     thread::spawn(move || {
@@ -117,7 +125,12 @@ pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
             let _ = stdin.write_all(input.as_bytes());
         }
     });
-    child.wait_with_output()
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || sender.send(child.wait_with_output()));
+    receiver.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| {
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
+    })
 }
 
 /// A failed tool's reason: its first line of errors, or else of output.
