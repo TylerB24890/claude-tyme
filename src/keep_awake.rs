@@ -36,7 +36,10 @@ mod tests {
             .args(["-g", "assertions"])
             .output()
             .unwrap();
-        String::from_utf8_lossy(&output.stdout).contains(REASON)
+        let ours = format!("pid {}(", std::process::id());
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.trim_start().starts_with(&ours) && line.contains(REASON))
     }
 
     #[test]
