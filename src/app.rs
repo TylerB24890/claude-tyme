@@ -602,7 +602,15 @@ impl App {
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
-                file_tree::show(ui, tree, shown, &unsaved, scroll_to, font)
+                file_tree::show(
+                    ui,
+                    tree,
+                    shown,
+                    &unsaved,
+                    self.changes.changes(),
+                    scroll_to,
+                    font,
+                )
             });
         ui.painter().vline(
             panel.response.rect.left(),
@@ -619,6 +627,18 @@ impl App {
             TreeAction::Open(path, preview) => {
                 self.commands.close();
                 Some((tree.root.join(path), preview))
+            }
+            TreeAction::ViewChanges(path) => {
+                let ctx = ui.ctx().clone();
+                if let Some(index) = self
+                    .changes
+                    .changes()
+                    .iter()
+                    .position(|change| change.path == path)
+                {
+                    self.changes.choose(&ctx, self.active, index);
+                }
+                None
             }
             TreeAction::None => None,
         }

@@ -48,6 +48,10 @@ impl ChangesPanel {
         self.due = true;
     }
 
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
     pub fn totals(&self) -> Totals {
         self.totals
     }
@@ -199,7 +203,7 @@ fn show(ui: &mut egui::Ui, changes: &[Change], font: FontId) -> Option<usize> {
     clicked
 }
 
-fn status_mark(status: Status) -> (&'static str, egui::Color32) {
+pub fn status_mark(status: Status) -> (&'static str, egui::Color32) {
     match status {
         Status::Modified => ("M", WARNING),
         Status::Added => ("A", ACCENT),

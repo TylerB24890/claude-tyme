@@ -12,6 +12,7 @@ pub const FOLDER: Color32 = Color32::from_rgb(0x6c, 0xa8, 0xe8);
 pub const CLAUDE: Color32 = Color32::from_rgb(0xe8, 0x87, 0x5b);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x5b, 0x5b);
 pub const WARNING: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b);
+pub const CHANGED_FOLDER: Color32 = Color32::from_rgb(0xa8, 0x93, 0x6a);
 
 /// The vertical margin of a row in a scrolling list.
 pub const ROW_MARGIN: i8 = 2;

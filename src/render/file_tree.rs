@@ -1,13 +1,16 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
 };
 
+use crate::changes::{Change, Status};
 use crate::editor::open_file::is_markdown;
 use crate::editor::tree::{FileTree, Node};
+use crate::render::changes_panel::status_mark;
 use crate::render::theme::{
-    ACCENT, FOLDER, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, row as list_row,
+    ACCENT, CHANGED_FOLDER, FOLDER, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, row as list_row,
 };
 
 const INDENT: f32 = 12.0;
@@ -19,6 +22,7 @@ pub enum TreeAction {
     None,
     Toggle(PathBuf),
     Open(PathBuf, bool),
+    ViewChanges(PathBuf),
 }
 
 pub fn show(
@@ -26,10 +30,25 @@ pub fn show(
     tree: &FileTree,
     shown: Option<&Path>,
     unsaved: &[&Path],
+    changes: &[Change],
     scroll_to: Option<usize>,
     font: FontId,
 ) -> TreeAction {
     let mut action = TreeAction::None;
+    let statuses: HashMap<&Path, Status> = changes
+        .iter()
+        .map(|change| (change.path.as_path(), change.status))
+        .collect();
+    let changed_dirs: HashSet<&Path> = changes
+        .iter()
+        .flat_map(|change| {
+            change
+                .path
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(&tree.root))
+        })
+        .collect();
     let rows = tree.rows();
     let text_height = ui.fonts_mut(|f| f.row_height(&font));
     let row_height = text_height + 2.0 * ROW_MARGIN as f32;
@@ -43,6 +62,12 @@ pub fn show(
         for &(depth, node) in &rows[range] {
             let path = tree.root.join(&node.path);
             let selected = shown == Some(path.as_path());
+            let status = statuses.get(path.as_path()).copied();
+            let color = match status {
+                Some(status) => status_mark(status).1,
+                None if changed_dirs.contains(path.as_path()) => CHANGED_FOLDER,
+                None => TEXT,
+            };
             let dot = if unsaved.contains(&path.as_path()) {
                 " ●"
             } else {
@@ -69,12 +94,19 @@ pub fn show(
                         egui::Label::new(
                             RichText::new(format!("{}{dot}", node.name))
                                 .font(font.clone())
-                                .color(TEXT),
+                                .color(color),
                         )
                         .truncate(),
                     );
                 });
             });
+            if status.is_some() && !node.is_dir {
+                response.context_menu(|ui| {
+                    if ui.button("View Changes").clicked() {
+                        action = TreeAction::ViewChanges(path.clone());
+                    }
+                });
+            }
             if response.double_clicked() && !node.is_dir {
                 action = TreeAction::Open(node.path.clone(), false);
             } else if response.clicked() {
