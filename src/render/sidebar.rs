@@ -6,6 +6,7 @@ use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Margin, RichText, Sense, Stroke};
 
 use crate::activity::Activity;
+use crate::app::APP_NAME;
 use crate::layout::{Group, GroupId, Item, Layout, Place, TabId};
 use crate::render::file_tree::{ICON, paint_page};
 use crate::render::theme::{
@@ -483,7 +484,7 @@ fn group_frame<R>(
 fn header(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("»").size(20.0).color(ACCENT));
-        ui.label(RichText::new("Claude Tyme").size(16.0).color(TEXT));
+        ui.label(RichText::new(APP_NAME).size(16.0).color(TEXT));
     });
     ui.add_space(18.0);
     ui.label(RichText::new("PROJECTS").size(11.0).color(STATUS_COLOR));

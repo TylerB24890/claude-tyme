@@ -488,7 +488,6 @@ fn pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui:
     file.doc.set_selections(selections);
 }
 
-/// The character nearest a point, as a click or a move up or down wants it.
 /// The character nearest a point, and whether it sits at the start of a wrapped row rather than the end of the one before.
 fn index_near(ui: &egui::Ui, file: &OpenFile, layout: &Layout, position: Pos2) -> (usize, bool) {
     let (line, cursor, _) = nearest(ui, file, layout, position);
@@ -717,7 +716,6 @@ fn offered_actions(ui: &egui::Ui, id: egui::Id, file: &OpenFile, layout: &Layout
     clicked
 }
 
-/// The field for a symbol's new name, shown at the cursor. Return renames, and Escape or clicking away cancels.
 /// A diff view can't be edited, but its lines can be selected, copied and commented on.
 fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response: &egui::Response) {
     response.context_menu(|ui| review_menu(ui, file));
@@ -888,6 +886,7 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
     }
 }
 
+/// The field for a symbol's new name, shown at the cursor. Return renames, and Escape or clicking away cancels.
 fn rename_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
     if file.renaming.is_none() {
         return;

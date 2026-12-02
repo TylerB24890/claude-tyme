@@ -417,7 +417,6 @@ impl Tab {
             .save_shown(ctx, self.tool_path.as_deref(), &self.paths.session_dir);
     }
 
-    /// Returns true when the prompt went into Claude's input box, false when it was copied to the clipboard instead.
     /// Submits straight away when Claude is waiting at its prompt. While it works or asks something, the message waits in the input box under anything already typed; with Claude not running it becomes Claude's draft.
     fn send_to_claude(&mut self, ctx: &egui::Context, prompt: String) {
         let ready = self.mode == Mode::Claude(ClaudeBox::Visible)
@@ -445,6 +444,7 @@ impl Tab {
         }
     }
 
+    /// Returns true when the prompt went into Claude's input box, false when it was copied to the clipboard instead.
     fn hand_to_claude(&mut self, ctx: &egui::Context, prompt: String) -> bool {
         let waiting = self.mode == Mode::Claude(ClaudeBox::Visible) && self.input.text().is_empty();
         if waiting {
