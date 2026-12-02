@@ -286,6 +286,9 @@ pub fn parse_diff(unified: &str) -> Diff {
             in_hunk = true;
             (old, new) = hunk_starts(line);
             (LineKind::Hunk, line, None)
+        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+            continue;
         } else if !in_hunk || line.starts_with('\\') {
             continue;
         } else if let Some(rest) = line.strip_prefix('+') {
@@ -459,15 +462,20 @@ mod tests {
 
     #[test]
     fn parse_diff_strips_prefixes_and_marks_lines() {
-        let unified = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
-        assert_eq!(parse_diff(unified).text, "@@ -1,2 +1,2 @@\na\nb\nc");
+        let unified = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n+c\ndiff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-d\n";
+        assert_eq!(
+            parse_diff(unified).text,
+            "@@ -1,2 +1,2 @@\na\nb\nc\n@@ -1 +0,0 @@\nd"
+        );
         assert_eq!(
             kinds(&parse_diff(unified)),
             [
                 LineKind::Hunk,
                 LineKind::Context,
                 LineKind::Removed,
-                LineKind::Added
+                LineKind::Added,
+                LineKind::Hunk,
+                LineKind::Removed
             ]
         );
     }
