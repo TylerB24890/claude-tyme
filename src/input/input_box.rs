@@ -11,6 +11,15 @@ use eframe::egui::{
 use crate::input::routing::BoxState;
 use crate::render::fonts::TermFonts;
 
+const PAIRS: [(char, char); 6] = [
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+];
+
 pub type Layouter<'a> = &'a mut dyn FnMut(&egui::Ui, &dyn TextBuffer, f32) -> Arc<Galley>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,6 +75,9 @@ impl InputBox {
             BoxKind::Shell => "Type a command",
             BoxKind::Claude => "Message Claude",
         };
+        if kind == BoxKind::Shell && ui.memory(|m| m.has_focus(self.id)) {
+            self.auto_pair(ui.ctx());
+        }
         let selection = self.selection(ui.ctx());
         let mut edit = TextEdit::multiline(&mut self.text)
             .id(self.id)
@@ -112,6 +124,44 @@ impl InputBox {
             .open_memory(right_pressed.then_some(SetOpenCommand::Bool(true)))
             .show(|ui| self.menu(ui));
         self.galley = Some(output.galley);
+    }
+
+    /// Takes the typed keys a pair rule applies to before the text field sees them.
+    fn auto_pair(&mut self, ctx: &egui::Context) {
+        let Some(mut cursor) = self
+            .selection(ctx)
+            .filter(|range| range.is_empty())
+            .map(|range| range.primary.index.0)
+        else {
+            return;
+        };
+        let start = cursor;
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let edited = match event {
+                    egui::Event::Text(typed) => match typed.chars().collect::<Vec<_>>()[..] {
+                        [c] => type_char(&self.text, cursor, c),
+                        _ => None,
+                    },
+                    egui::Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => backspace(&self.text, cursor),
+                    _ => None,
+                };
+                let Some((text, moved)) = edited else {
+                    return true;
+                };
+                self.text = text;
+                cursor = moved;
+                false
+            })
+        });
+        if cursor != start {
+            self.set_selection(ctx, Some(CCursorRange::one(CCursor::new(cursor))));
+        }
     }
 
     fn menu(&mut self, ui: &mut egui::Ui) {
@@ -214,6 +264,38 @@ impl InputBox {
         state.clear_undoer();
         state.store(ctx, self.id);
     }
+}
+
+/// Steps over a closer that is already next, or inserts an opener with its closer. Returns the new text and cursor.
+/// Quotes aren't paired after a letter or digit so apostrophes type normally, and nothing is paired before one.
+fn type_char(text: &str, cursor: usize, typed: char) -> Option<(String, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let before = cursor.checked_sub(1).and_then(|at| chars.get(at));
+    let after = chars.get(cursor);
+    if after == Some(&typed) && PAIRS.iter().any(|&(_, close)| close == typed) {
+        return Some((text.to_owned(), cursor + 1));
+    }
+    let &(open, close) = PAIRS.iter().find(|&&(open, _)| open == typed)?;
+    if after.is_some_and(|c| c.is_alphanumeric())
+        || (open == close && before.is_some_and(|c| c.is_alphanumeric()))
+    {
+        return None;
+    }
+    let mut paired = chars;
+    paired.splice(cursor..cursor, [open, close]);
+    Some((paired.into_iter().collect(), cursor + 1))
+}
+
+/// Deletes both halves of an empty pair.
+fn backspace(text: &str, cursor: usize) -> Option<(String, usize)> {
+    let mut chars: Vec<char> = text.chars().collect();
+    let before = *chars.get(cursor.checked_sub(1)?)?;
+    let after = *chars.get(cursor)?;
+    if !PAIRS.contains(&(before, after)) {
+        return None;
+    }
+    chars.drain(cursor - 1..=cursor);
+    Some((chars.into_iter().collect(), cursor - 1))
 }
 
 /// TextEdit maps its cursor onto every galley char, so the suggestion is painted beside the galley rather than laid out in it.
