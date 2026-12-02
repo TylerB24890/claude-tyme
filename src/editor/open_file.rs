@@ -653,10 +653,13 @@ mod tests {
     }
 
     #[test]
-    fn a_diff_view_is_never_dirty() {
-        let file = OpenFile::diff_view("/nowhere/a.rs".into(), "a.rs".into(), diff_of("x"));
+    fn a_diff_view_is_never_dirty_and_has_a_line_per_row() {
+        let diff = diff_of("x\u{c}y\nz");
+        let rows = diff.rows.len();
+        let file = OpenFile::diff_view("/nowhere/a.rs".into(), "a.rs".into(), diff);
         assert!(!file.dirty());
         assert!(file.preview);
+        assert_eq!(file.doc.rope().len_lines(), rows);
     }
 
     #[test]
