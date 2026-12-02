@@ -62,6 +62,7 @@ pub struct Diff {
 pub fn list(source: &Source) -> Vec<Change> {
     let mut changes = match source {
         Source::Git { root, branch } => {
+            let root = &root.canonicalize().unwrap_or_else(|_| root.clone());
             let status = git(
                 root,
                 &["status", "--porcelain", "-z", "--untracked-files=all"],
@@ -537,7 +538,11 @@ mod tests {
 
     #[test]
     fn git_source_lists_and_diffs_against_head() {
-        let root = fixture();
+        let dir = fixture();
+        let root = dir.join("repo");
+        let link = dir.join("link");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
         git(&root, &["init", "-q"]);
         fs::write(root.join("kept.txt"), "one\n").unwrap();
         fs::write(root.join("old.txt"), "a\nb\nc\nd\n").unwrap();
@@ -548,7 +553,7 @@ mod tests {
         git(&root, &["mv", "old.txt", "moved.txt"]);
         fs::write(root.join("moved.txt"), "a\nb\nc\nD\n").unwrap();
         let source = Source::Git {
-            root: root.to_path_buf(),
+            root: link,
             branch: false,
         };
         let changes = list(&source);
