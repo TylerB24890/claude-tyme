@@ -93,8 +93,19 @@ impl AppMenu {
             true,
             &[&toggle_tree, &toggle_changes, &toggle_servers],
         )?;
-        let menu = Menu::with_items(&[&app_menu, &file_menu, &view_menu])?;
+        let window_menu = Submenu::with_items(
+            "Window",
+            true,
+            &[
+                &PredefinedMenuItem::minimize(None),
+                &PredefinedMenuItem::zoom(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::bring_all_to_front(None),
+            ],
+        )?;
+        let menu = Menu::with_items(&[&app_menu, &file_menu, &view_menu, &window_menu])?;
         menu.init_for_nsapp();
+        window_menu.set_as_windows_menu_for_nsapp();
 
         let (sender, events) = channel();
         let ctx = ctx.clone();
