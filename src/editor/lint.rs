@@ -43,7 +43,7 @@ impl Linter {
     }
 
     pub fn run(self, text: &str) -> Vec<Diagnostic> {
-        let output = match project_tool::run(self.command, text) {
+        let output = match project_tool::run(self.command, text, Some(project_tool::TOOL_TIMEOUT)) {
             Ok(output) => output,
             Err(err) => return vec![Diagnostic::failure(self.source, &err.to_string())],
         };

@@ -72,7 +72,8 @@ impl Formatter {
     pub fn run(self, text: &str) -> Result<String, String> {
         let mut text = text.to_owned();
         for (tool, command) in self.steps {
-            let output = project_tool::run(command, &text).map_err(|err| err.to_string())?;
+            let output = project_tool::run(command, &text, Some(project_tool::TOOL_TIMEOUT))
+                .map_err(|err| err.to_string())?;
             let stdout = String::from_utf8_lossy(&output.stdout);
             text = match accepted(tool, output.status.code(), &text, &stdout) {
                 Some(rewritten) => rewritten,

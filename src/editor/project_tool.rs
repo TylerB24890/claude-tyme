@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 
 const PHPCS_CONFIGS: [&str; 4] = [
     ".phpcs.xml",
@@ -109,8 +109,8 @@ pub fn phpcs(file: &Path, program: &str, args: &[&str], path: Option<&OsStr>) ->
     Some(command)
 }
 
-/// A tool that hangs is killed with its whole process group, so it can't hold a file's save or lint forever.
-pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
+/// A program still running after `limit` is killed with its whole process group, so a hung tool can't hold a file's save or lint forever.
+pub fn run(mut command: Command, input: &str, limit: Option<Duration>) -> io::Result<Output> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -127,7 +127,11 @@ pub fn run(mut command: Command, input: &str) -> io::Result<Output> {
     });
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(child.wait_with_output()));
-    receiver.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| {
+    let output = match limit {
+        Some(limit) => receiver.recv_timeout(limit).ok(),
+        None => receiver.recv().ok(),
+    };
+    output.unwrap_or_else(|| {
         unsafe { libc::kill(-group, libc::SIGKILL) };
         Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
     })

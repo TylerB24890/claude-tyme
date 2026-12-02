@@ -85,7 +85,7 @@ pub fn claude_command(shell: &Path, prompt_dirs: &[&Path]) -> Command {
 }
 
 pub fn run(command: Command, prompt: &str) -> bool {
-    project_tool::run(command, prompt).is_ok_and(|output| output.status.success())
+    project_tool::run(command, prompt, None).is_ok_and(|output| output.status.success())
 }
 
 pub fn merge_succeeded(exited_ok: bool, before: &str, after: Option<&str>) -> bool {
