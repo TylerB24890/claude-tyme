@@ -26,6 +26,7 @@ use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
 use crate::render::title_bar::{self, Panels};
 use crate::selection::Selection;
 use crate::session::{Entry, Session, adopt_old_support_dir, support_dir};
+use crate::shell_integration::remove_stale_session_dirs;
 use crate::tab::{Tab, TabEvent};
 use crate::terminal::session::GridSize;
 use crate::window_buttons;
@@ -104,6 +105,7 @@ impl App {
         });
 
         adopt_old_support_dir(&home);
+        remove_stale_session_dirs();
         let session = Session::load(&home).unwrap_or_else(|| Session::fresh(&home));
         let languages = LanguageServers::new(support_dir(&home).join("servers"));
         let mut app = App {

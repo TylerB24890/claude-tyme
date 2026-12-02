@@ -57,6 +57,31 @@ fn create_session_dir(temp: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Removes session folders left by an app that was killed or crashed; a folder whose pid is alive is kept even if the pid was reused.
+pub fn remove_stale_session_dirs() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("claude-tyme-"))
+            .and_then(|rest| rest.split_once('-'))
+            .filter(|(_, count)| count.parse::<usize>().is_ok())
+            .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let dead = unsafe { libc::kill(pid, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if is_dir && dead {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub fn tty_options(
     paths: &ShellPaths,
     parent_env: &HashMap<String, String>,
