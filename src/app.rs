@@ -644,6 +644,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = Some(Closing::Quit);
         }
+        self.menu
+            .set_in_repo(self.tabs.get(&self.active).is_some_and(Tab::in_repo));
         for found in self.menu.shortcuts() {
             self.apply_shortcut(&ctx, found);
         }

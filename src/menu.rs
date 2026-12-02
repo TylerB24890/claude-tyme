@@ -11,11 +11,14 @@ use crate::input::routing::Shortcut;
 /// Native key equivalents reach the menu before egui sees the key, so menu shortcuts are handled here.
 pub struct AppMenu {
     _menu: Menu,
+    new_worktree_tab: MenuItem,
     ids: MenuIds,
     events: Receiver<MenuEvent>,
 }
 
 struct MenuIds {
+    new_tab: MenuId,
+    new_worktree_tab: MenuId,
     toggle_tree: MenuId,
     toggle_changes: MenuId,
     toggle_servers: MenuId,
@@ -24,7 +27,11 @@ struct MenuIds {
 
 impl MenuIds {
     fn shortcut(&self, id: &MenuId) -> Option<Shortcut> {
-        if *id == self.toggle_tree {
+        if *id == self.new_tab {
+            Some(Shortcut::NewTab)
+        } else if *id == self.new_worktree_tab {
+            Some(Shortcut::NewWorktreeTab)
+        } else if *id == self.toggle_tree {
             Some(Shortcut::ToggleTree)
         } else if *id == self.toggle_changes {
             Some(Shortcut::ToggleChanges)
@@ -40,6 +47,12 @@ impl MenuIds {
 
 impl AppMenu {
     pub fn install(ctx: &egui::Context) -> muda::Result<AppMenu> {
+        let new_tab = MenuItem::new(
+            label(Shortcut::NewTab),
+            true,
+            Some(Accelerator::new(Modifiers::META, Code::KeyT)),
+        );
+        let new_worktree_tab = MenuItem::new(label(Shortcut::NewWorktreeTab), false, None);
         let toggle_tree = MenuItem::new(
             label(Shortcut::ToggleTree),
             true,
@@ -74,12 +87,13 @@ impl AppMenu {
                 &quit,
             ],
         )?;
+        let file_menu = Submenu::with_items("File", true, &[&new_tab, &new_worktree_tab])?;
         let view_menu = Submenu::with_items(
             "View",
             true,
             &[&toggle_tree, &toggle_changes, &toggle_servers],
         )?;
-        let menu = Menu::with_items(&[&app_menu, &view_menu])?;
+        let menu = Menu::with_items(&[&app_menu, &file_menu, &view_menu])?;
         menu.init_for_nsapp();
 
         let (sender, events) = channel();
@@ -91,13 +105,23 @@ impl AppMenu {
         Ok(AppMenu {
             _menu: menu,
             ids: MenuIds {
+                new_tab: new_tab.id().clone(),
+                new_worktree_tab: new_worktree_tab.id().clone(),
                 toggle_tree: toggle_tree.id().clone(),
                 toggle_changes: toggle_changes.id().clone(),
                 toggle_servers: toggle_servers.id().clone(),
                 quit: quit.id().clone(),
             },
+            new_worktree_tab,
             events,
         })
+    }
+
+    /// A worktree needs a repository, so the item follows the active tab.
+    pub fn set_in_repo(&self, in_repo: bool) {
+        if self.new_worktree_tab.is_enabled() != in_repo {
+            self.new_worktree_tab.set_enabled(in_repo);
+        }
     }
 
     pub fn shortcuts(&self) -> Vec<Shortcut> {
