@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, FontId, Label, Margin, RichText, Sense};
 
@@ -111,6 +111,9 @@ impl ChangesPanel {
         let Some(source) = self.source.clone() else {
             return;
         };
+        if !refreshed {
+            self.diffing.retain(|pending| pending.2 || pending.0 != tab);
+        }
         let wanted = change.clone();
         let repaint = ctx.clone();
         let receiver = in_background(move || {
@@ -122,19 +125,27 @@ impl ChangesPanel {
     }
 
     fn take_diff(&mut self) -> Option<Opened> {
-        for index in 0..self.diffing.len() {
-            if let Ok(diff) = self.diffing[index].3.try_recv() {
-                let (tab, change, refreshed, _) = self.diffing.remove(index);
-                return Some(Opened {
-                    tab,
-                    path: change.path,
-                    label: change.label,
-                    diff,
-                    refreshed,
-                });
+        let mut opened = None;
+        self.diffing.retain(|(tab, change, refreshed, receiver)| {
+            if opened.is_some() {
+                return true;
             }
-        }
-        None
+            match receiver.try_recv() {
+                Ok(diff) => {
+                    opened = Some(Opened {
+                        tab: *tab,
+                        path: change.path.clone(),
+                        label: change.label.clone(),
+                        diff,
+                        refreshed: *refreshed,
+                    });
+                    false
+                }
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+            }
+        });
+        opened
     }
 
     /// Draws the list, under the Uncommitted / Branch switch when `branch` is Some (inside a repository). Returns a clicked row and a newly chosen mode.
