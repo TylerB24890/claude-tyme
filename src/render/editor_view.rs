@@ -37,6 +37,8 @@ const COMMENT_WIDTH: f32 = 360.0;
 const COMMENT_PAD: i8 = 12;
 const COMMENT_GAP: f32 = 4.0;
 const COMMENT_BUTTON: egui::Vec2 = egui::vec2(72.0, 26.0);
+const NOTE_PAD: egui::Vec2 = egui::vec2(12.0, 8.0);
+const NOTE_GAP: f32 = 4.0;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
 const SUGGESTION_ROWS: usize = 8;
@@ -56,8 +58,16 @@ struct Layout {
     gutter_width: f32,
     /// The width lines wrap at.
     wrap_width: f32,
-    /// The screen row each line starts on, with one more entry for where the text ends.
+    /// The screen row each line starts on, with one more entry for where the text ends. A line's rows include the comments shown under it.
     tops: Vec<u32>,
+    notes: Vec<Note>,
+}
+
+/// A saved diff comment, shown under the last line it covers.
+struct Note {
+    line: usize,
+    galley: Arc<Galley>,
+    rows: u32,
 }
 
 impl Layout {
@@ -73,8 +83,17 @@ impl Layout {
         self.tops.len() - 1
     }
 
+    /// The rows a line's text takes, without the comments under it.
     fn rows(&self, line: usize) -> u32 {
-        self.tops[line + 1] - self.tops[line]
+        self.tops[line + 1] - self.tops[line] - self.note_rows(line)
+    }
+
+    fn note_rows(&self, line: usize) -> u32 {
+        self.notes
+            .iter()
+            .filter(|note| note.line == line)
+            .map(|note| note.rows)
+            .sum()
     }
 
     fn line_top(&self, line: usize) -> f32 {
@@ -135,7 +154,13 @@ pub fn show(
     let wrap_width = room.max(digit * MIN_COLUMNS);
     file.wrap
         .sync(file.doc.rope(), (wrap_width / digit) as usize);
-    let tops = file.wrap.tops(&file.folds.hidden(file.doc.rope()));
+    let mut tops = file.wrap.tops(&file.folds.hidden(file.doc.rope()));
+    let notes = notes(ui, file, wrap_width, row_height);
+    for note in &notes {
+        for top in &mut tops[note.line + 1..] {
+            *top += note.rows;
+        }
+    }
     let height = TEXT_PAD.y + (tops[lines] + 1) as f32 * row_height;
     ScrollArea::vertical()
         .id_salt(id.with("scroll"))
@@ -152,6 +177,7 @@ pub fn show(
                 gutter_width,
                 wrap_width,
                 tops,
+                notes,
             };
             ui.data_mut(|data| {
                 let visible = (viewport.height() / row_height) as usize;
@@ -166,9 +192,10 @@ pub fn show(
                 review_pointer(ui, file, &layout, &response);
             }
             let visible = rect.min.y + viewport.min.y..rect.min.y + viewport.max.y;
-            for (line, rows) in paint(ui, id, file, &layout, visible) {
+            for (line, rows) in paint(ui, id, file, &layout, visible.clone()) {
                 file.wrap.measured(line, rows);
             }
+            paint_notes(ui, &layout, visible);
             if ui.memory(|memory| memory.has_focus(id)) {
                 place_ime(ui, file, &layout);
             }
@@ -194,6 +221,71 @@ pub fn show(
             response
         })
         .inner
+}
+
+/// The comments to show under a diff view's lines, laid out to the width lines wrap at.
+fn notes(ui: &egui::Ui, file: &OpenFile, wrap_width: f32, row_height: f32) -> Vec<Note> {
+    let Some(rows) = &file.diff else {
+        return Vec::new();
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = wrap_width - NOTE_PAD.x * 2.0 - COMMENT_MARK;
+    file.comments
+        .iter()
+        .filter_map(|comment| {
+            let line = review::rows_of(comment, rows)?.end - 1;
+            let galley =
+                ui.fonts_mut(|fonts| fonts.layout(comment.text.clone(), font.clone(), TEXT, width));
+            let height = galley.size().y + NOTE_PAD.y * 2.0 + NOTE_GAP * 2.0;
+            Some(Note {
+                line,
+                galley,
+                rows: (height / row_height).ceil() as u32,
+            })
+        })
+        .collect()
+}
+
+/// Draws each comment as a card in the rows reserved under its line.
+fn paint_notes(ui: &egui::Ui, layout: &Layout, visible: Range<f32>) {
+    let painter = ui.painter();
+    let mut below = Vec::<(usize, f32)>::new();
+    for note in &layout.notes {
+        let stacked = below
+            .iter()
+            .find(|(line, _)| *line == note.line)
+            .map_or(0.0, |(_, height)| *height);
+        let top = layout.line_top(note.line)
+            + layout.rows(note.line) as f32 * layout.row_height
+            + stacked;
+        let height = note.rows as f32 * layout.row_height;
+        match below.iter_mut().find(|(line, _)| *line == note.line) {
+            Some((_, total)) => *total += height,
+            None => below.push((note.line, height)),
+        }
+        if top > visible.end || top + height < visible.start {
+            continue;
+        }
+        let card = Rect::from_min_size(
+            egui::pos2(layout.text_left(), top + NOTE_GAP),
+            egui::vec2(layout.wrap_width, height - NOTE_GAP * 2.0),
+        );
+        painter.rect_filled(card, 6, theme::CARD);
+        painter.rect_stroke(card, 6, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mark = Rect::from_min_size(card.min, egui::vec2(COMMENT_MARK, card.height()));
+        painter.rect_filled(
+            mark,
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
+            theme::CLAUDE,
+        );
+        let text = card.min + egui::vec2(COMMENT_MARK + NOTE_PAD.x, NOTE_PAD.y);
+        painter.galley(text, note.galley.clone(), TEXT);
+    }
 }
 
 /// Lays out lines that haven't been measured yet, a few milliseconds' worth per frame, so the scroll bar settles without the first frame paying for the whole file.
@@ -872,10 +964,7 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
     if !ui.clip_rect().y_range().contains(top) {
         return;
     }
-    let below = egui::pos2(
-        layout.text_left(),
-        top + layout.rows(last) as f32 * layout.row_height,
-    );
+    let below = egui::pos2(layout.text_left(), layout.line_top(last + 1));
     let field_id = comment_field_id(id);
     let (mut add, mut cancel) = (false, false);
     let card = theme::card_frame()
@@ -1019,11 +1108,11 @@ fn paint(
     let brackets = bracket_pair(ui, id, file);
     let caret_on = focused && file.diff.is_none() && caret_visible(ui, id, file);
     let selection_color = ui.visuals().selection.bg_fill;
-    let commented: Vec<(Range<usize>, &str)> = match &file.diff {
+    let commented: Vec<Range<usize>> = match &file.diff {
         Some(rows) => file
             .comments
             .iter()
-            .filter_map(|comment| Some((review::rows_of(comment, rows)?, comment.text.as_str())))
+            .filter_map(|comment| review::rows_of(comment, rows))
             .collect(),
         None => Vec::new(),
     };
@@ -1179,7 +1268,7 @@ fn paint_gutter(
     layout: &Layout,
     line: usize,
     current: bool,
-    commented: &[(Range<usize>, &str)],
+    commented: &[Range<usize>],
 ) {
     let painter = ui.painter();
     let top = layout.line_top(line);
@@ -1210,24 +1299,13 @@ fn paint_gutter(
             color
         };
         painter.text(number, Align2::RIGHT_TOP, sign, layout.font.clone(), color);
-        let notes: Vec<&str> = commented
-            .iter()
-            .filter(|(covered, _)| covered.contains(&line))
-            .map(|&(_, text)| text)
-            .collect();
-        if !notes.is_empty() {
+        if commented.iter().any(|covered| covered.contains(&line)) {
             let height = layout.rows(line) as f32 * layout.row_height;
             let mark = Rect::from_min_size(
                 egui::pos2(layout.origin.x + 2.0, top),
                 egui::vec2(COMMENT_MARK, height),
             );
             painter.rect_filled(mark, 1, theme::CLAUDE);
-            ui.interact(cell, id.with(("comments", line)), Sense::hover())
-                .on_hover_ui(|ui| {
-                    for note in notes {
-                        ui.label(note);
-                    }
-                });
         }
         return;
     }
