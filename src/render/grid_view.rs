@@ -1,14 +1,14 @@
 use std::time::Instant;
 
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::search::{RegexIter, RegexSearch};
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2,
+    self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2,
 };
 
 use crate::render::fonts::TermFonts;
@@ -18,6 +18,9 @@ use crate::terminal::mouse::{MouseButton, MouseReport, encode_mouse};
 use crate::terminal::session::{GridSize, Session};
 
 const SELECTION_BACKGROUND: Color32 = Color32::from_rgb(0x26, 0x4f, 0x78);
+const LINK: Color32 = Color32::from_rgb(0x61, 0xaf, 0xef);
+/// How far past the viewport a wrapped line is searched for the rest of a link.
+const LINK_LINES: usize = 10;
 const URL: &str = r#"(https?|file)://[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]"#;
 
 pub fn grid_size(rect: Rect, fonts: &TermFonts) -> GridSize {
@@ -35,6 +38,7 @@ pub struct GridView {
     pressed: Option<MouseButton>,
     motion_cell: Option<(usize, usize)>,
     scroll_lines: f32,
+    url: Option<RegexSearch>,
 }
 
 struct CellHit {
@@ -84,7 +88,7 @@ impl GridView {
         session: &mut Session,
         fonts: &TermFonts,
         size: GridSize,
-    ) {
+    ) -> Vec<Match> {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let mode = *session.emulator().term.mode();
         let hit = |pos: Pos2| {
@@ -113,14 +117,21 @@ impl GridView {
             self.scroll(session, mode, lines, pointer);
         }
 
+        let links = self.visible_links(session);
         let modifiers = ui.input(|i| i.modifiers);
+        if modifiers.command
+            && let Some(pos) = response.hover_pos()
+            && link_at(session, hit(pos), &links).is_some()
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         if mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift && !modifiers.command {
             self.report_buttons(ui, rect, session, mode, hit);
         } else if modifiers.command
             && response.clicked()
             && let Some(url) = response
                 .interact_pointer_pos()
-                .and_then(|pos| link_at(session, hit(pos)))
+                .and_then(|pos| link_at(session, hit(pos), &links))
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         } else {
@@ -128,6 +139,26 @@ impl GridView {
             let current = response.interact_pointer_pos().map(hit);
             select(&response, session, origin, current);
         }
+        links
+    }
+
+    fn visible_links(&mut self, session: &Session) -> Vec<Match> {
+        let emulator = session.emulator();
+        let term = &emulator.term;
+        let offset = term.grid().display_offset();
+        let top = viewport_to_point(offset, Point::new(0, Column(0)));
+        let bottom = viewport_to_point(
+            offset,
+            Point::new(term.screen_lines() - 1, term.last_column()),
+        );
+        let mut start = term.line_search_left(top);
+        start.line = start.line.max(top.line - LINK_LINES);
+        let mut end = term.line_search_right(bottom);
+        end.line = end.line.min(bottom.line + LINK_LINES);
+        let regex = self
+            .url
+            .get_or_insert_with(|| RegexSearch::new(URL).expect("the URL pattern is valid"));
+        RegexIter::new(start, end, Direction::Right, term, regex).collect()
     }
 
     fn scroll(
@@ -239,7 +270,7 @@ impl GridView {
             ui.ctx()
                 .request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
-        self.handle_pointer(ui, rect, session, fonts, size);
+        let links = self.handle_pointer(ui, rect, session, fonts, size);
 
         let painter = ui.painter_at(rect);
         let cell = Vec2::new(fonts.cell_width, fonts.cell_height);
@@ -274,7 +305,12 @@ impl GridView {
             } else {
                 1
             };
-            let (fg, mut bg) = palette.cell_colors(&indexed, overrides);
+            let (mut fg, mut bg) = palette.cell_colors(&indexed, overrides);
+            if indexed.hyperlink().is_some()
+                || links.iter().any(|link| link.contains(&indexed.point))
+            {
+                fg = LINK;
+            }
             if selection.is_some_and(|range| range.contains(indexed.point)) {
                 bg = SELECTION_BACKGROUND;
             }
@@ -448,7 +484,7 @@ fn select(
     }
 }
 
-fn link_at(session: &Session, hit: CellHit) -> Option<String> {
+fn link_at(session: &Session, hit: CellHit, links: &[Match]) -> Option<String> {
     let emulator = session.emulator();
     let term = &emulator.term;
     let point = viewport_to_point(
@@ -458,12 +494,10 @@ fn link_at(session: &Session, hit: CellHit) -> Option<String> {
     if let Some(link) = term.grid()[point].hyperlink() {
         return Some(link.uri().to_owned());
     }
-    let mut regex = RegexSearch::new(URL).expect("the URL pattern is valid");
-    let start = term.line_search_left(point);
-    let end = term.line_search_right(point);
-    RegexIter::new(start, end, Direction::Right, term, &mut regex)
-        .find(|found| found.contains(&point))
-        .map(|found| term.bounds_to_string(*found.start(), *found.end()))
+    links
+        .iter()
+        .find(|link| link.contains(&point))
+        .map(|link| term.bounds_to_string(*link.start(), *link.end()))
 }
 
 fn font_for(fonts: &TermFonts, flags: Flags) -> FontId {
