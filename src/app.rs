@@ -34,6 +34,7 @@ use crate::window_buttons;
 pub const APP_NAME: &str = "Claude Tyme";
 
 const FONT_SIZE: f32 = 14.0;
+const PANEL_FONT_SIZE: f32 = 13.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 250.0;
@@ -98,9 +99,6 @@ impl App {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.all_styles_mut(|style| {
             style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-            for font in style.text_styles.values_mut() {
-                font.size += 1.0;
-            }
         });
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
@@ -700,6 +698,7 @@ impl eframe::App for App {
         }
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
+        let panel_font = egui::FontId::monospace(PANEL_FONT_SIZE);
         let in_repo = self.tabs.get(&self.active).is_some_and(Tab::in_repo);
         let has_file = self
             .tabs
@@ -723,9 +722,9 @@ impl eframe::App for App {
                     tree: self.show_tree,
                     changes: self.changes.open,
                 };
-                let button = title_bar::show(ui, open, self.changes.totals(), &fonts.regular);
+                let button = title_bar::show(ui, open, self.changes.totals(), &panel_font);
                 self.commands
-                    .show(ui, fonts.regular.clone(), has_file, in_repo)
+                    .show(ui, panel_font.clone(), has_file, in_repo)
                     .or(button.map(Chosen::Action))
             })
             .inner;
@@ -762,14 +761,14 @@ impl eframe::App for App {
         }
 
         let tree_open = if self.show_tree {
-            self.show_tree(ui, fonts.regular.clone())
+            self.show_tree(ui, panel_font.clone())
         } else {
             None
         };
         if let Some((path, preview)) = tree_open {
             self.open_path(path, preview);
         }
-        self.show_changes(&ctx, ui, fonts.regular.clone());
+        self.show_changes(&ctx, ui, panel_font);
 
         if let Some((_, at)) = &self.open_error {
             let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());
