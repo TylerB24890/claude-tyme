@@ -204,8 +204,12 @@ fn show(
                         let (letter, color) = status_mark(change.status);
                         ui.label(RichText::new(letter).font(font.clone()).color(color));
                         ui.add(
-                            Label::new(RichText::new(&change.label).font(font.clone()).color(TEXT))
-                                .wrap(),
+                            Label::new(
+                                RichText::new(&change.label)
+                                    .font(font.clone())
+                                    .color(if change.staged { ACCENT } else { TEXT }),
+                            )
+                            .wrap(),
                         );
                     });
                 });
@@ -248,6 +252,7 @@ mod tests {
                 label: "a.rs".into(),
                 status: Status::Modified,
                 from: None,
+                staged: false,
             }],
             source: Some(git_source()),
             listed_for: Some(TabId(1)),

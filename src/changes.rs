@@ -20,6 +20,8 @@ pub struct Change {
     pub status: Status,
     /// The path a renamed file had before.
     pub from: Option<PathBuf>,
+    /// Everything changed in the file is in the index.
+    pub staged: bool,
 }
 
 #[derive(Clone)]
@@ -212,6 +214,7 @@ fn parse_name_status(output: &[u8], root: &Path) -> Vec<Change> {
                 label,
                 status,
                 from: None,
+                staged: false,
             }
         })
         .collect()
@@ -256,11 +259,13 @@ pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
             [b'A', _] => Status::Added,
             _ => Status::Modified,
         };
+        let staged = !matches!(code[0], b' ' | b'?') && code[1] == b' ';
         changes.push(Change {
             path: root.join(&label),
             label,
             status,
             from,
+            staged,
         });
     }
     changes
@@ -393,6 +398,7 @@ fn session_changes(session_dir: &Path, root: &Path, home: &Path) -> Vec<Change> 
                 path,
                 status,
                 from: None,
+                staged: false,
             })
         })
         .collect()
@@ -444,24 +450,33 @@ mod tests {
             label: label.to_owned(),
             status,
             from: None,
+            staged: false,
         }
     }
 
     #[test]
     fn parse_status_reads_z_entries() {
         let porcelain =
-            b" M src/a.rs\0?? new file.txt\0D  gone.rs\0R  to.rs\0from.rs\0A  added.rs\0";
+            b" M src/a.rs\0?? new file.txt\0D  gone.rs\0R  to.rs\0from.rs\0AM added.rs\0M  staged.rs\0";
         assert_eq!(
             parse_status(porcelain, Path::new("/r")),
             vec![
                 change("/r/src/a.rs", "src/a.rs", Status::Modified),
                 change("/r/new file.txt", "new file.txt", Status::Untracked),
-                change("/r/gone.rs", "gone.rs", Status::Deleted),
+                Change {
+                    staged: true,
+                    ..change("/r/gone.rs", "gone.rs", Status::Deleted)
+                },
                 Change {
                     from: Some(PathBuf::from("/r/from.rs")),
+                    staged: true,
                     ..change("/r/to.rs", "to.rs", Status::Renamed)
                 },
                 change("/r/added.rs", "added.rs", Status::Added),
+                Change {
+                    staged: true,
+                    ..change("/r/staged.rs", "staged.rs", Status::Modified)
+                },
             ]
         );
     }
