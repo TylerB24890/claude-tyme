@@ -200,7 +200,7 @@ fn file_row(ui: &mut egui::Ui, file: &FileRow, shown: bool) -> (egui::Response, 
                 ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                 let dot = if file.dirty { " ●" } else { "" };
                 let mut label = RichText::new(format!("{}{dot}", file.label))
-                    .size(13.0)
+                    .size(14.0)
                     .color(TEXT);
                 if file.preview {
                     label = label.italics();
@@ -313,7 +313,7 @@ fn rename_row(
         ui.add(
             egui::TextEdit::singleline(&mut rename.text)
                 .id(id)
-                .font(egui::FontId::proportional(14.0))
+                .font(egui::FontId::proportional(15.0))
                 .text_color(TEXT)
                 .desired_width(f32::INFINITY),
         )
@@ -407,13 +407,13 @@ fn drop_line(ui: &egui::Ui, rect: egui::Rect, y: f32) {
 
 fn chevron(ui: &mut egui::Ui, collapsed: bool) {
     let chevron = if collapsed { "▸" } else { "▾" };
-    ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
+    ui.label(RichText::new(chevron).size(12.0).color(STATUS_COLOR));
 }
 
 fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
     group_frame(ui, collapsed, |ui| {
         ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
-        ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
+        ui.add(egui::Label::new(RichText::new(name).size(15.0).color(TEXT)).truncate());
     })
     .response
     .interact(Sense::click_and_drag())
@@ -440,11 +440,11 @@ fn group_frame<R>(
 
 fn header(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("»").size(20.0).color(ACCENT));
-        ui.label(RichText::new(APP_NAME).size(16.0).color(TEXT));
+        ui.label(RichText::new("»").size(21.0).color(ACCENT));
+        ui.label(RichText::new(APP_NAME).size(17.0).color(TEXT));
     });
     ui.add_space(18.0);
-    ui.label(RichText::new("PROJECTS").size(11.0).color(STATUS_COLOR));
+    ui.label(RichText::new("PROJECTS").size(12.0).color(STATUS_COLOR));
     ui.add_space(6.0);
 }
 
@@ -484,7 +484,7 @@ pub fn tab_row(
                 ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add(
-                    egui::Label::new(RichText::new(&row.label).size(14.0).color(TEXT)).truncate(),
+                    egui::Label::new(RichText::new(&row.label).size(15.0).color(TEXT)).truncate(),
                 );
                 if let Some(note) = &row.note {
                     let color = if row.status == Activity::Failed {
@@ -493,11 +493,11 @@ pub fn tab_row(
                         CLAUDE
                     };
                     ui.add(
-                        egui::Label::new(RichText::new(note).size(12.0).color(color)).truncate(),
+                        egui::Label::new(RichText::new(note).size(13.0).color(color)).truncate(),
                     );
                 } else if let Some(branch) = &row.branch {
                     ui.add(
-                        egui::Label::new(RichText::new(branch).size(12.0).color(STATUS_COLOR))
+                        egui::Label::new(RichText::new(branch).size(13.0).color(STATUS_COLOR))
                             .truncate(),
                     );
                 }

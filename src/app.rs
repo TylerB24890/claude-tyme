@@ -33,7 +33,7 @@ use crate::window_buttons;
 
 pub const APP_NAME: &str = "Claude Tyme";
 
-const FONT_SIZE: f32 = 13.0;
+const FONT_SIZE: f32 = 14.0;
 const STRIP_ROWS: f32 = 5.0;
 const STRIP_MARGIN: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 250.0;
@@ -98,6 +98,9 @@ impl App {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.all_styles_mut(|style| {
             style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+            for font in style.text_styles.values_mut() {
+                font.size += 1.0;
+            }
         });
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
