@@ -228,6 +228,9 @@ pub fn route(mode: Mode, input: &Input, state: BoxState, term_mode: TermMode) ->
     match key {
         Key::Enter if mods.is_none() && claude && state.empty => Route::Ignore,
         Key::Enter if mods.is_none() => Route::Submit,
+        Key::ArrowLeft if mods.is_none() && claude && state.empty => {
+            encode_key(key, mods, term_mode).map_or(Route::Ignore, Route::Handoff)
+        }
         Key::ArrowUp if mods.is_none() && state.on_first_row => Route::HistoryPrev,
         Key::ArrowDown if mods.is_none() && state.on_last_row => Route::HistoryNext,
         _ if claude => claude_key(key, mods, term_mode),
@@ -493,10 +496,37 @@ mod tests {
     }
 
     #[test]
-    fn claude_slash_or_bang_in_empty_box_hands_off() {
+    fn claude_slash_bang_or_left_in_empty_box_hands_off() {
         assert_eq!(
             route(VISIBLE, &text("/"), EMPTY, TermMode::empty()),
             Route::Handoff(b"/".to_vec())
+        );
+        assert_eq!(
+            route(
+                VISIBLE,
+                &key(Key::ArrowLeft, NONE),
+                EMPTY,
+                TermMode::empty()
+            ),
+            Route::Handoff(b"\x1b[D".to_vec())
+        );
+        assert_eq!(
+            route(
+                VISIBLE,
+                &key(Key::ArrowLeft, NONE),
+                TYPED,
+                TermMode::empty()
+            ),
+            Route::Box
+        );
+        assert_eq!(
+            route(
+                SHELL_ON,
+                &key(Key::ArrowLeft, NONE),
+                EMPTY,
+                TermMode::empty()
+            ),
+            Route::Box
         );
         assert_eq!(
             route(VISIBLE, &text("!"), EMPTY, TermMode::empty()),
