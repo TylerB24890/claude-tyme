@@ -121,13 +121,34 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
                 git(root, &args)
             }
             _ => git_diff(root, &[], &[empty, path]),
-        },
+        }
+        .filter(|out| !out.is_empty())
+        .or_else(|| staged_then_deleted(root, change)),
         Source::Session { session_dir, .. } => {
             let (before, after) = session_pair(session_dir, change);
             git_diff(session_dir, &[], &[&before, &after])
         }
     };
     parse_diff(&String::from_utf8_lossy(&output.unwrap_or_default()))
+}
+
+/// A file added to the index and then deleted from disk exists only in the index, so it is shown against the index.
+fn staged_then_deleted(root: &Path, change: &Change) -> Option<Vec<u8>> {
+    if change.status != Status::Deleted {
+        return None;
+    }
+    let path = change.path.to_string_lossy();
+    git(
+        root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--",
+            &path,
+        ],
+    )
 }
 
 /// Untracked files aren't in git's numbers, so their lines are counted from disk, skipping any too large to open.
@@ -572,6 +593,9 @@ mod tests {
         fs::write(root.join("new.txt"), "a\nb\n").unwrap();
         git(&root, &["mv", "old.txt", "moved.txt"]);
         fs::write(root.join("moved.txt"), "a\nb\nc\nD\n").unwrap();
+        fs::write(root.join("staged.txt"), "s\n").unwrap();
+        git(&root, &["add", "staged.txt"]);
+        fs::remove_file(root.join("staged.txt")).unwrap();
         let source = Source::Git {
             root: link,
             branch: false,
@@ -598,6 +622,11 @@ mod tests {
                     "new.txt",
                     Status::Untracked
                 ),
+                change(
+                    root.join("staged.txt").to_str().unwrap(),
+                    "staged.txt",
+                    Status::Deleted
+                ),
             ]
         );
         assert_eq!(
@@ -618,6 +647,10 @@ mod tests {
         assert_eq!(
             kinds(&diff(&source, &changes[2])),
             vec![LineKind::Hunk, LineKind::Added, LineKind::Added]
+        );
+        assert_eq!(
+            kinds(&diff(&source, &changes[3])),
+            vec![LineKind::Hunk, LineKind::Removed]
         );
     }
 
@@ -730,16 +763,22 @@ mod tests {
         let root = fixture();
         git(&root, &["init", "-q"]);
         fs::write(root.join("a.txt"), "x\n").unwrap();
+        fs::write(root.join("b.txt"), "y\n").unwrap();
         git(&root, &["add", "."]);
+        fs::remove_file(root.join("b.txt")).unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
             branch: false,
         };
         let changes = list(&source);
-        assert_eq!(changes.len(), 1);
+        assert_eq!(changes.len(), 2);
         assert_eq!(
             kinds(&diff(&source, &changes[0])),
             vec![LineKind::Hunk, LineKind::Added]
+        );
+        assert_eq!(
+            kinds(&diff(&source, &changes[1])),
+            vec![LineKind::Hunk, LineKind::Removed]
         );
     }
 
