@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, FontId, Label, Margin, RichText, Sense};
@@ -7,7 +7,8 @@ use crate::background::in_background;
 use crate::changes::{self, Change, Diff, Source, Status, Totals};
 use crate::layout::TabId;
 use crate::render::theme::{
-    ACCENT, CLAUDE, ERROR, FOLDER, ROW_MARGIN, STATUS_COLOR, TEXT, WARNING, row as list_row,
+    ACCENT, CLAUDE, ERROR, FOLDER, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, WARNING,
+    row as list_row,
 };
 
 /// A diff ready to open in the tab that asked for it.
@@ -148,12 +149,13 @@ impl ChangesPanel {
         opened
     }
 
-    /// Draws the list, under the Uncommitted / Branch switch when `branch` is Some (inside a repository). Returns a clicked row and a newly chosen mode.
+    /// Draws the list, under the Uncommitted / Branch switch when `branch` is Some (inside a repository), with the shown diff's row highlighted. Returns a clicked row and a newly chosen mode.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
         font: FontId,
         branch: Option<bool>,
+        shown_diff: Option<&Path>,
     ) -> (Option<usize>, Option<bool>) {
         let mut chosen = None;
         if let Some(mut branch) = branch {
@@ -167,14 +169,19 @@ impl ChangesPanel {
             chosen = Some(branch);
         }
         (
-            show(ui, &self.changes, font),
+            show(ui, &self.changes, font, shown_diff),
             chosen.filter(|mode| Some(*mode) != branch),
         )
     }
 }
 
 /// Wrapping labels have no width of their own, so the list claims the panel's width or the panel shrinks to a sliver.
-fn show(ui: &mut egui::Ui, changes: &[Change], font: FontId) -> Option<usize> {
+fn show(
+    ui: &mut egui::Ui,
+    changes: &[Change],
+    font: FontId,
+    shown_diff: Option<&Path>,
+) -> Option<usize> {
     ui.set_min_width(ui.available_width());
     if changes.is_empty() {
         ui.label(RichText::new("No changes").font(font).color(STATUS_COLOR));
@@ -187,25 +194,21 @@ fn show(ui: &mut egui::Ui, changes: &[Change], font: FontId) -> Option<usize> {
         .show(ui, |ui| {
             for (index, change) in changes.iter().enumerate() {
                 let margin = Margin::symmetric(6, ROW_MARGIN);
-                let response = list_row(
-                    ui,
-                    egui::Color32::TRANSPARENT,
-                    6,
-                    margin,
-                    Sense::click(),
-                    |ui| {
-                        ui.horizontal_top(|ui| {
-                            let (letter, color) = status_mark(change.status);
-                            ui.label(RichText::new(letter).font(font.clone()).color(color));
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&change.label).font(font.clone()).color(TEXT),
-                                )
+                let fill = if shown_diff == Some(change.path.as_path()) {
+                    SELECTED
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let response = list_row(ui, fill, 6, margin, Sense::click(), |ui| {
+                    ui.horizontal_top(|ui| {
+                        let (letter, color) = status_mark(change.status);
+                        ui.label(RichText::new(letter).font(font.clone()).color(color));
+                        ui.add(
+                            Label::new(RichText::new(&change.label).font(font.clone()).color(TEXT))
                                 .wrap(),
-                            );
-                        });
-                    },
-                );
+                        );
+                    });
+                });
                 if response.clicked() {
                     clicked = Some(index);
                 }

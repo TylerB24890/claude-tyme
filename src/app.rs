@@ -526,7 +526,9 @@ impl App {
                 }
             }
         };
-        let opened = self.changes.refresh(ctx, self.active, source, shown_diff);
+        let opened = self
+            .changes
+            .refresh(ctx, self.active, source, shown_diff.clone());
         if let Some(opened) = opened
             && let Some(tab) = self.tabs.get_mut(&opened.tab)
         {
@@ -550,7 +552,9 @@ impl App {
             .default_size(SIDE_PANEL_WIDTH)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
-            .show(ui, |ui| self.changes.show(ui, font, branch))
+            .show(ui, |ui| {
+                self.changes.show(ui, font, branch, shown_diff.as_deref())
+            })
             .inner;
         if let Some(index) = chosen {
             self.changes.choose(ctx, self.active, index);
