@@ -1,5 +1,5 @@
 #!/bin/sh
-source ~/.zshenv
+export PATH="$HOME/.cargo/bin:$PATH"
 set -eu
 
 cd "$(dirname "$0")/.."
