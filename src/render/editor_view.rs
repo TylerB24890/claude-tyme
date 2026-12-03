@@ -733,14 +733,14 @@ fn review_pointer(ui: &egui::Ui, file: &mut OpenFile, layout: &Layout, response:
     let line = layout.line_at(position.y);
     let rope = file.doc.rope();
     let whole = |line: usize| rope.line_to_char(line)..rope.line_to_char(line + 1);
-    if pressed && bubble_rect(layout, line).contains(position) {
+    if pressed && file.commenting.is_none() && bubble_rect(layout, line).contains(position) {
         if !selected_line(file, line) {
             let row = whole(line);
             file.doc
                 .set_selections(vec![Selection::new(row.start, row.end)]);
         }
         response.request_focus();
-        file.commenting = Some(String::new());
+        start_comment(file);
         return;
     }
     if position.x < layout.gutter_right() {
@@ -818,49 +818,17 @@ fn review_menu(ui: &mut egui::Ui, file: &mut OpenFile) {
     if ui.add_enabled(any, egui::Button::new("Copy")).clicked() {
         copy(ui, file);
     }
-    if ui.button("Comment…").clicked() {
-        file.commenting = Some(String::new());
+    let open = file.commenting.is_none();
+    if ui
+        .add_enabled(open, egui::Button::new("Comment…"))
+        .clicked()
+    {
+        start_comment(file);
     }
 }
 
-/// The field under a diff view's selection where a comment is typed. Enter keeps it on the selected lines; Escape drops it.
-fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
-    if file.commenting.is_none() {
-        return;
-    }
-    let end = file.doc.primary().range().end;
-    let below = caret_rect(ui, file, layout, end, false).left_bottom();
-    let Some(text) = &mut file.commenting else {
-        return;
-    };
-    let field_id = id.with("comment");
-    let mut done = None;
-    popup(ui, field_id.with("area"), below, |ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .id(field_id)
-                .hint_text("Comment for Claude")
-                .desired_width(COMMENT_WIDTH),
-        );
-        let opened = ui.data_mut(|data| {
-            let seen = data.get_temp::<()>(field_id).is_some();
-            data.insert_temp(field_id, ());
-            !seen
-        });
-        if opened {
-            field.request_focus();
-        } else if field.lost_focus() {
-            done = Some(ui.input(|input| input.key_pressed(Key::Enter)));
-        }
-    });
-    let Some(accepted) = done else {
-        return;
-    };
-    ui.data_mut(|data| data.remove_temp::<()>(field_id));
-    let text = file.commenting.take().unwrap_or_default();
-    if !accepted || text.trim().is_empty() {
-        return;
-    }
+/// Opens the comment box on the selected lines of a diff view.
+fn start_comment(file: &mut OpenFile) {
     let Some(rows) = &file.diff else {
         return;
     };
@@ -878,10 +846,74 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
         .unwrap_or_default();
     let refs: Vec<_> = covered.iter().filter_map(review::line_ref).collect();
     if let (Some(from), Some(to)) = (refs.first(), refs.last()) {
-        file.comments.push(review::Comment {
+        file.commenting = Some(review::Comment {
             from: *from,
             to: *to,
-            text: text.trim().to_owned(),
+            text: String::new(),
+        });
+    }
+}
+
+pub fn comment_field_id(id: egui::Id) -> egui::Id {
+    id.with("comment")
+}
+
+/// The box under a diff view's commented lines. Cmd+Enter or Add comment keeps the comment; Escape or Cancel drops it. Anything else leaves it open.
+fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layout) {
+    let (Some(draft), Some(rows)) = (&mut file.commenting, &file.diff) else {
+        return;
+    };
+    let last = review::rows_of(draft, rows).map_or(0, |covered| covered.end - 1);
+    let top = layout.line_top(last);
+    if !ui.clip_rect().y_range().contains(top) {
+        return;
+    }
+    let below = egui::pos2(
+        layout.text_left(),
+        top + layout.rows(last) as f32 * layout.row_height,
+    );
+    let field_id = comment_field_id(id);
+    let (mut add, mut cancel) = (false, false);
+    popup(ui, field_id.with("area"), below, |ui| {
+        if ui.memory(|memory| memory.has_focus(field_id)) {
+            add = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
+        }
+        let field = ui.add(
+            egui::TextEdit::multiline(&mut draft.text)
+                .id(field_id)
+                .hint_text("Comment for Claude")
+                .desired_width(COMMENT_WIDTH)
+                .desired_rows(3),
+        );
+        let opened = ui.data_mut(|data| {
+            let seen = data.get_temp::<()>(field_id).is_some();
+            data.insert_temp(field_id, ());
+            !seen
+        });
+        if opened {
+            field.request_focus();
+        } else if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+        ui.horizontal(|ui| {
+            let any = !draft.text.trim().is_empty();
+            add |= ui
+                .add_enabled(any, egui::Button::new("Add comment"))
+                .clicked();
+            cancel |= ui.button("Cancel").clicked();
+        });
+    });
+    if !add && !cancel {
+        return;
+    }
+    ui.data_mut(|data| data.remove_temp::<()>(field_id));
+    if let Some(draft) = file.commenting.take()
+        && add
+        && !draft.text.trim().is_empty()
+    {
+        file.comments.push(review::Comment {
+            text: draft.text.trim().to_owned(),
+            ..draft
         });
     }
 }
@@ -1074,7 +1106,9 @@ fn paint(
                 .filter(|at| clip.contains(*at));
             let primary = primary.range();
             let last_selected = !primary.is_empty() && rope.char_to_line(primary.end - 1) == line;
-            if last_selected || hover.is_some_and(|at| layout.line_at(at.y) == line) {
+            if file.commenting.is_none()
+                && (last_selected || hover.is_some_and(|at| layout.line_at(at.y) == line))
+            {
                 let bubble = bubble_rect(layout, line);
                 let color = if hover.is_some_and(|at| bubble.contains(at)) {
                     TEXT

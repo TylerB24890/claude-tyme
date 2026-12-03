@@ -87,8 +87,8 @@ pub struct OpenFile {
     pub diff: Option<Vec<DiffRow>>,
     /// Review comments on a diff view, kept until they are sent to Claude.
     pub comments: Vec<Comment>,
-    /// The comment being typed for the selected lines of a diff view.
-    pub commenting: Option<String>,
+    /// The comment being typed on a diff view. It stays open, text and all, until it is added or cancelled.
+    pub commenting: Option<Comment>,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,

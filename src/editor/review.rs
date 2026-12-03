@@ -32,24 +32,34 @@ pub fn rows_of(comment: &Comment, rows: &[DiffRow]) -> Option<Range<usize>> {
     Some(from.min(to)..from.max(to) + 1)
 }
 
+/// The lines a comment is on, such as "Lines 4-6" or "Removed line 5".
+pub fn place(comment: &Comment) -> String {
+    let (from, to) = (comment.from.line, comment.to.line);
+    let (first, last) = (from.min(to), from.max(to));
+    match (comment.from.removed && comment.to.removed, first == last) {
+        (true, true) => format!("Removed line {first}"),
+        (true, false) => format!("Removed lines {first}-{last}"),
+        (false, true) => format!("Line {first}"),
+        (false, false) => format!("Lines {first}-{last}"),
+    }
+}
+
+/// The start of the first line a comment covers, trimmed.
+pub fn code(comment: &Comment, rows: &[DiffRow], text: &Rope) -> Option<String> {
+    rows_of(comment, rows)
+        .and_then(|covered| text.get_line(covered.start))
+        .map(|line| line.to_string().trim().chars().take(80).collect::<String>())
+        .filter(|code| !code.is_empty())
+}
+
 /// One message for Claude: each comment with the line it is on and the code there.
 pub fn prompt(label: &str, comments: &[Comment], rows: &[DiffRow], text: &Rope) -> String {
     let mut message = format!("Review comments on {label}:");
     for comment in comments {
-        let (from, to) = (comment.from.line, comment.to.line);
-        let (first, last) = (from.min(to), from.max(to));
-        let place = match (comment.from.removed && comment.to.removed, first == last) {
-            (true, true) => format!("Removed line {first}"),
-            (true, false) => format!("Removed lines {first}-{last}"),
-            (false, true) => format!("Line {first}"),
-            (false, false) => format!("Lines {first}-{last}"),
-        };
-        let code = rows_of(comment, rows)
-            .and_then(|covered| text.get_line(covered.start))
-            .map(|line| line.to_string().trim().chars().take(80).collect::<String>())
-            .filter(|code| !code.is_empty());
-        let quoted = code.map(|code| format!(" (`{code}`)")).unwrap_or_default();
-        message.push_str(&format!("\n\n{place}{quoted}: {}", comment.text));
+        let quoted = code(comment, rows, text)
+            .map(|code| format!(" (`{code}`)"))
+            .unwrap_or_default();
+        message.push_str(&format!("\n\n{}{quoted}: {}", place(comment), comment.text));
     }
     message
 }

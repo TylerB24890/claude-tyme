@@ -8,7 +8,7 @@ use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::{Selection, char_index};
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
-use crate::render::editor_view::{self, find_field_id};
+use crate::render::editor_view::{self, comment_field_id, find_field_id};
 use crate::render::theme::{ERROR, STATUS_COLOR, WARNING};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
@@ -24,7 +24,7 @@ pub enum PaneAction {
     Cancel,
     MergeWithClaude,
     FixWithClaude,
-    SendComments,
+    Review,
     /// Answers whether the project's own tools may run.
     Trust(bool),
     Close,
@@ -38,9 +38,10 @@ pub fn show(
     cache: &mut CommonMarkCache,
     font: FontId,
     focused: bool,
+    comments: usize,
 ) -> PaneAction {
     let id = egui::Id::unique(("file-pane", tab.0, &file.path, file.diff.is_some()));
-    let mut send = false;
+    let mut review = false;
     let close = ui
         .horizontal(|ui| {
             let dot = if file.dirty() { " ●" } else { "" };
@@ -52,11 +53,10 @@ pub fn show(
             ui.label(format!("{}{read_only}{dot}", file.label));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = ui.add(Button::new("×").frame(false)).clicked();
-                let count = file.comments.len();
-                if count > 0 {
-                    let plural = if count == 1 { "" } else { "s" };
-                    send = ui
-                        .button(format!("Send {count} comment{plural} to Claude"))
+                if comments > 0 {
+                    let plural = if comments == 1 { "" } else { "s" };
+                    review = ui
+                        .button(format!("Review {comments} comment{plural}"))
                         .clicked();
                 }
                 if is_markdown(&file.path) && file.diff.is_none() {
@@ -96,17 +96,19 @@ pub fn show(
             .inner
         }
     };
+    let commenting = comment_field_id(id);
     if !focused {
         response.surrender_focus();
+        ui.memory_mut(|m| m.surrender_focus(commenting));
     } else if response.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(id, HOLD_FOCUS));
-    } else if !finding && file.renaming.is_none() && file.commenting.is_none() {
+    } else if !finding && file.renaming.is_none() && !ui.memory(|m| m.has_focus(commenting)) {
         response.request_focus();
     }
     if close {
         PaneAction::Close
-    } else if send {
-        PaneAction::SendComments
+    } else if review {
+        PaneAction::Review
     } else if fix {
         PaneAction::FixWithClaude
     } else {
@@ -314,7 +316,7 @@ mod tests {
         let mut cache = None;
         let mut output = ctx.run_ui(input, |ui| {
             let cache = cache.get_or_insert_with(CommonMarkCache::default);
-            show(ui, TabId(1), file, cache, FontId::monospace(13.0), true);
+            show(ui, TabId(1), file, cache, FontId::monospace(13.0), true, 0);
         });
         output.textures_delta.clear();
     }

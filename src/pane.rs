@@ -18,11 +18,13 @@ use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
 use crate::render::file_pane::{self, PaneAction};
+use crate::render::theme::{CODE, STATUS_COLOR};
 use crate::trust::Trust;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long typing has to stop before the project's linter looks at the unsaved text.
 const LINT_PAUSE: Duration = Duration::from_millis(800);
+const REVIEW_WIDTH: f32 = 520.0;
 
 struct ClaudeMerge {
     path: PathBuf,
@@ -69,6 +71,8 @@ pub struct Pane {
     lints: Vec<Lint>,
     last_check: Option<Instant>,
     trust: Trust,
+    /// Set while the review of every diff's comments is open.
+    reviewing: bool,
 }
 
 impl Pane {
@@ -97,6 +101,17 @@ impl Pane {
         if let Some(edits) = self.files.shown_mut().and_then(|file| file.edits.take()) {
             self.apply_edits(edits);
         }
+        if self.reviewing
+            && let Some(prompt) = self.review(ui.ctx())
+        {
+            return PaneRequest::SendToClaude(prompt);
+        }
+        let comments = self
+            .files
+            .files
+            .iter()
+            .map(|file| file.comments.len())
+            .sum();
         let Some(file) = self.files.shown_mut() else {
             return PaneRequest::None;
         };
@@ -106,7 +121,8 @@ impl Pane {
             file,
             self.markdown.get_or_insert_default(),
             font,
-            self.focused,
+            self.focused && !self.reviewing,
+            comments,
         );
         if file.dirty() {
             file.preview = false;
@@ -140,13 +156,7 @@ impl Pane {
                     &file.diagnostics,
                 ));
             }
-            PaneAction::SendComments => {
-                if let Some(rows) = &file.diff {
-                    let prompt = review::prompt(&file.label, &file.comments, rows, file.doc.rope());
-                    file.comments.clear();
-                    return PaneRequest::SendToClaude(prompt);
-                }
-            }
+            PaneAction::Review => self.reviewing = true,
             PaneAction::Trust(trusted) => {
                 if let Notice::Untrusted(project) =
                     std::mem::replace(&mut file.notice, Notice::None)
@@ -158,6 +168,90 @@ impl Pane {
             PaneAction::None => {}
         }
         PaneRequest::None
+    }
+
+    /// Lists the comments on every diff in the tab to edit or delete. Returns one message for all of them once sent.
+    fn review(&mut self, ctx: &egui::Context) -> Option<String> {
+        let response = egui::Modal::new(egui::Id::unique("review")).show(ctx, |ui| {
+            ui.set_width(REVIEW_WIDTH);
+            ui.heading("Review comments");
+            ui.add_space(8.0);
+            let height = ui.ctx().content_rect().height() * 0.6;
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .show(ui, |ui| {
+                    for file in &mut self.files.files {
+                        let Some(rows) = &file.diff else {
+                            continue;
+                        };
+                        if file.comments.is_empty() {
+                            continue;
+                        }
+                        ui.label(egui::RichText::new(&file.label).strong());
+                        let text = file.doc.rope();
+                        file.comments.retain_mut(|comment| {
+                            let delete = ui
+                                .horizontal(|ui| {
+                                    let place = egui::RichText::new(review::place(comment))
+                                        .color(STATUS_COLOR);
+                                    ui.label(place);
+                                    if let Some(code) = review::code(comment, rows, text) {
+                                        let code =
+                                            egui::RichText::new(code).monospace().color(CODE);
+                                        ui.add(egui::Label::new(code).truncate());
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| ui.button("Delete").clicked(),
+                                    )
+                                    .inner
+                                })
+                                .inner;
+                            ui.add(
+                                egui::TextEdit::multiline(&mut comment.text)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(2),
+                            );
+                            ui.add_space(6.0);
+                            !delete
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                (
+                    ui.button("Send to Claude").clicked(),
+                    ui.button("Close").clicked(),
+                )
+            })
+            .inner
+        });
+        let (send, close) = response.inner;
+        let empty = self.files.files.iter().all(|file| file.comments.is_empty());
+        if send || close || empty || response.should_close() {
+            self.reviewing = false;
+        }
+        if !send {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .files
+            .files
+            .iter_mut()
+            .filter_map(|file| {
+                file.comments
+                    .retain(|comment| !comment.text.trim().is_empty());
+                let rows = file.diff.as_ref()?;
+                if file.comments.is_empty() {
+                    return None;
+                }
+                let prompt = review::prompt(&file.label, &file.comments, rows, file.doc.rope());
+                file.comments.clear();
+                Some(prompt)
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// Settles every open file waiting on the project, and lints them again once its tools may run.
