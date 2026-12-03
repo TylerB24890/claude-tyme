@@ -18,6 +18,7 @@ const DOT_RADIUS: f32 = 3.5;
 const PULSE_SECONDS: f64 = 1.2;
 const GROUP_INDENT: f32 = 12.0;
 const CLOSE_SIZE: f32 = 16.0;
+const CHEVRON_SIZE: f32 = 12.0;
 const TRAILING: f32 = 16.0;
 const EMPTY_MIN_HEIGHT: f32 = 40.0;
 const PULSE_FRAME: Duration = Duration::from_millis(50);
@@ -263,7 +264,7 @@ fn group_header(
             .and_then(|tab| rows.get(tab))
             .map_or("New group", |row| row.project.as_str())
     });
-    let response = group_row(ui, name, group.collapsed);
+    let response = group_row(ui, group.id, name, group.collapsed);
     response.dnd_set_drag_payload(Dragged::Group(group.id));
     group_drop(ui, &response, group.id, actions);
     let status = group
@@ -309,7 +310,7 @@ fn rename_row(
         return;
     };
     let id = egui::Id::unique(("rename-group", rename.group.0));
-    let edit = group_frame(ui, collapsed, |ui| {
+    let edit = group_frame(ui, rename.group, collapsed, |ui| {
         ui.add(
             egui::TextEdit::singleline(&mut rename.text)
                 .id(id)
@@ -405,13 +406,21 @@ fn drop_line(ui: &egui::Ui, rect: egui::Rect, y: f32) {
         .hline(rect.x_range(), y, Stroke::new(2.0, ACCENT));
 }
 
-fn chevron(ui: &mut egui::Ui, collapsed: bool) {
-    let chevron = if collapsed { "▸" } else { "▾" };
-    ui.label(RichText::new(chevron).size(11.0).color(STATUS_COLOR));
+fn chevron(ui: &mut egui::Ui, group: GroupId, collapsed: bool) {
+    let openness = ui
+        .ctx()
+        .animate_bool_responsive(egui::Id::unique(("group-chevron", group.0)), !collapsed);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(CHEVRON_SIZE, CHEVRON_SIZE), Sense::hover());
+    let rotation = (openness - 1.0) * std::f32::consts::FRAC_PI_2;
+    ui.painter().add(egui::Shape::rotated_triangle(
+        rect.shrink(3.0),
+        rotation,
+        STATUS_COLOR,
+    ));
 }
 
-fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
-    group_frame(ui, collapsed, |ui| {
+fn group_row(ui: &mut egui::Ui, group: GroupId, name: &str, collapsed: bool) -> egui::Response {
+    group_frame(ui, group, collapsed, |ui| {
         ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
         ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
     })
@@ -422,6 +431,7 @@ fn group_row(ui: &mut egui::Ui, name: &str, collapsed: bool) -> egui::Response {
 
 fn group_frame<R>(
     ui: &mut egui::Ui,
+    group: GroupId,
     collapsed: bool,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
@@ -431,7 +441,7 @@ fn group_frame<R>(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                chevron(ui, collapsed);
+                chevron(ui, group, collapsed);
                 add_contents(ui)
             })
             .inner
