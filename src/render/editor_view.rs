@@ -23,7 +23,8 @@ use crate::editor::wrap::{RowEdge, row_edge};
 use crate::language_servers::Ask;
 use crate::render::keymap;
 use crate::render::theme::{
-    self, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT, WARNING,
+    self, ACCENT, BACKGROUND, BORDER, CODE, CURRENT_LINE, ERROR, FIND_MATCH, STATUS_COLOR, TEXT,
+    WARNING,
 };
 
 const GUTTER_GAP: f32 = 12.0;
@@ -33,6 +34,9 @@ const CARET_WIDTH: f32 = 1.5;
 const COMMENT_MARK: f32 = 3.0;
 const BUBBLE: egui::Vec2 = egui::vec2(14.0, 10.0);
 const COMMENT_WIDTH: f32 = 360.0;
+const COMMENT_PAD: i8 = 12;
+const COMMENT_GAP: f32 = 4.0;
+const COMMENT_BUTTON: egui::Vec2 = egui::vec2(72.0, 26.0);
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
 const SUGGESTION_ROWS: usize = 8;
@@ -874,35 +878,70 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
     );
     let field_id = comment_field_id(id);
     let (mut add, mut cancel) = (false, false);
-    popup(ui, field_id.with("area"), below, |ui| {
-        if ui.memory(|memory| memory.has_focus(field_id)) {
-            add = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
-        }
-        let field = ui.add(
-            egui::TextEdit::multiline(&mut draft.text)
-                .id(field_id)
-                .hint_text("Comment for Claude")
-                .desired_width(COMMENT_WIDTH)
-                .desired_rows(3),
-        );
-        let opened = ui.data_mut(|data| {
-            let seen = data.get_temp::<()>(field_id).is_some();
-            data.insert_temp(field_id, ());
-            !seen
+    let card = theme::card_frame()
+        .inner_margin(COMMENT_PAD)
+        .shadow(ui.style().visuals.popup_shadow);
+    egui::Area::new(field_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(below + egui::vec2(0.0, COMMENT_GAP))
+        .show(ui.ctx(), |ui| {
+            card.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = COMMENT_PAD as f32;
+                let focused = ui.memory(|memory| memory.has_focus(field_id));
+                if focused {
+                    add = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::Enter));
+                }
+                let field = egui::Frame::NONE
+                    .fill(BACKGROUND)
+                    .stroke(Stroke::new(1.0, if focused { ACCENT } else { BORDER }))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut draft.text)
+                                .id(field_id)
+                                .frame(egui::Frame::NONE)
+                                .hint_text("Comment for Claude")
+                                .desired_width(COMMENT_WIDTH)
+                                .desired_rows(3),
+                        )
+                    })
+                    .inner;
+                let opened = ui.data_mut(|data| {
+                    let seen = data.get_temp::<()>(field_id).is_some();
+                    data.insert_temp(field_id, ());
+                    !seen
+                });
+                if opened {
+                    field.request_focus();
+                } else if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                    cancel = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let any = !draft.text.trim().is_empty();
+                    let label = egui::RichText::new("Add comment")
+                        .color(BACKGROUND)
+                        .strong();
+                    add |= ui
+                        .add_enabled(
+                            any,
+                            egui::Button::new(label)
+                                .fill(ACCENT)
+                                .corner_radius(6)
+                                .min_size(COMMENT_BUTTON),
+                        )
+                        .clicked();
+                    cancel |= ui
+                        .add(
+                            egui::Button::new("Cancel")
+                                .corner_radius(6)
+                                .min_size(COMMENT_BUTTON),
+                        )
+                        .clicked();
+                });
+            });
         });
-        if opened {
-            field.request_focus();
-        } else if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
-            cancel = true;
-        }
-        ui.horizontal(|ui| {
-            let any = !draft.text.trim().is_empty();
-            add |= ui
-                .add_enabled(any, egui::Button::new("Add comment"))
-                .clicked();
-            cancel |= ui.button("Cancel").clicked();
-        });
-    });
     if !add && !cancel {
         return;
     }
