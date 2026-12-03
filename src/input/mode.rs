@@ -44,6 +44,7 @@ impl Mode {
             (Mode::Claude(_), ModeEvent::Signal(Signal::Exec(_))) => self,
             (_, ModeEvent::Signal(Signal::Exec(word))) if is_claude(word) => CLAUDE_STARTING,
             (_, ModeEvent::Signal(Signal::Exec(_))) => Mode::Running,
+            (Mode::Shell { .. }, ModeEvent::Signal(Signal::Submitted)) => Mode::Running,
             (Mode::Running, ModeEvent::Signal(Signal::Claude(SessionStart, _))) => CLAUDE_VISIBLE,
             (
                 Mode::Claude(ClaudeBox::Visible),
@@ -127,6 +128,7 @@ mod tests {
             SHELL_ON.next(&sig(Signal::Exec("vim".into()))),
             Mode::Running
         );
+        assert_eq!(SHELL_ON.next(&sig(Signal::Submitted)), Mode::Running);
     }
 
     #[test]
