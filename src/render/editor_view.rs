@@ -33,11 +33,10 @@ const TEXT_PAD: egui::Vec2 = egui::vec2(10.0, 8.0);
 const CARET_WIDTH: f32 = 1.5;
 const COMMENT_MARK: f32 = 3.0;
 const BUBBLE: egui::Vec2 = egui::vec2(14.0, 10.0);
-const COMMENT_WIDTH: f32 = 360.0;
 const COMMENT_PAD: i8 = 12;
 const COMMENT_GAP: f32 = 4.0;
 const COMMENT_BUTTON: egui::Vec2 = egui::vec2(72.0, 26.0);
-const NOTE_PAD: egui::Vec2 = egui::vec2(12.0, 8.0);
+const NOTE_PAD: egui::Vec2 = egui::vec2(16.0, 12.0);
 const NOTE_GAP: f32 = 4.0;
 const BLINK_SECONDS: f64 = 0.5;
 const DEFAULT_PAGE_LINES: usize = 30;
@@ -65,6 +64,7 @@ struct Layout {
 
 /// A saved diff comment, shown under the last line it covers.
 struct Note {
+    comment: usize,
     line: usize,
     galley: Arc<Galley>,
     rows: u32,
@@ -195,7 +195,14 @@ pub fn show(
             for (line, rows) in paint(ui, id, file, &layout, visible.clone()) {
                 file.wrap.measured(line, rows);
             }
-            paint_notes(ui, &layout, visible);
+            match paint_notes(ui, &layout, visible, file.commenting.is_none()) {
+                Some(NoteAction::Edit(index)) => {
+                    file.commenting = Some(file.comments[index].clone());
+                    file.editing = Some(file.comments[index].clone());
+                }
+                Some(NoteAction::Send(index)) => file.sending = Some(file.comments.remove(index)),
+                None => {}
+            }
             if ui.memory(|memory| memory.has_focus(id)) {
                 place_ime(ui, file, &layout);
             }
@@ -228,16 +235,20 @@ fn notes(ui: &egui::Ui, file: &OpenFile, wrap_width: f32, row_height: f32) -> Ve
     let Some(rows) = &file.diff else {
         return Vec::new();
     };
-    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut font = egui::TextStyle::Body.resolve(ui.style());
+    font.size += 1.0;
     let width = wrap_width - NOTE_PAD.x * 2.0 - COMMENT_MARK;
     file.comments
         .iter()
-        .filter_map(|comment| {
+        .enumerate()
+        .filter(|(_, comment)| file.editing.as_ref() != Some(comment))
+        .filter_map(|(index, comment)| {
             let line = review::rows_of(comment, rows)?.end - 1;
             let galley =
                 ui.fonts_mut(|fonts| fonts.layout(comment.text.clone(), font.clone(), TEXT, width));
-            let height = galley.size().y + NOTE_PAD.y * 2.0 + NOTE_GAP * 2.0;
+            let height = galley.size().y + NOTE_PAD.y * 3.0 + COMMENT_BUTTON.y + NOTE_GAP * 2.0;
             Some(Note {
+                comment: index,
                 line,
                 galley,
                 rows: (height / row_height).ceil() as u32,
@@ -246,9 +257,20 @@ fn notes(ui: &egui::Ui, file: &OpenFile, wrap_width: f32, row_height: f32) -> Ve
         .collect()
 }
 
-/// Draws each comment as a card in the rows reserved under its line.
-fn paint_notes(ui: &egui::Ui, layout: &Layout, visible: Range<f32>) {
-    let painter = ui.painter();
+enum NoteAction {
+    Edit(usize),
+    Send(usize),
+}
+
+/// Draws each comment as a card in the rows reserved under its line. Its buttons work only while no comment box is open.
+fn paint_notes(
+    ui: &mut egui::Ui,
+    layout: &Layout,
+    visible: Range<f32>,
+    open: bool,
+) -> Option<NoteAction> {
+    let painter = ui.painter().clone();
+    let mut action = None;
     let mut below = Vec::<(usize, f32)>::new();
     for note in &layout.notes {
         let stacked = below
@@ -285,7 +307,25 @@ fn paint_notes(ui: &egui::Ui, layout: &Layout, visible: Range<f32>) {
         );
         let text = card.min + egui::vec2(COMMENT_MARK + NOTE_PAD.x, NOTE_PAD.y);
         painter.galley(text, note.galley.clone(), TEXT);
+        let send = Rect::from_min_size(card.max - NOTE_PAD - COMMENT_BUTTON, COMMENT_BUTTON);
+        let edit = send.translate(egui::vec2(-COMMENT_BUTTON.x - 8.0, 0.0));
+        let label = egui::RichText::new("Send Now").color(BACKGROUND).strong();
+        let button = egui::Button::new(label).fill(ACCENT).corner_radius(6);
+        if ui
+            .put(send, |ui: &mut egui::Ui| ui.add_enabled(open, button))
+            .clicked()
+        {
+            action = Some(NoteAction::Send(note.comment));
+        }
+        let button = egui::Button::new("Edit").corner_radius(6);
+        if ui
+            .put(edit, |ui: &mut egui::Ui| ui.add_enabled(open, button))
+            .clicked()
+        {
+            action = Some(NoteAction::Edit(note.comment));
+        }
     }
+    action
 }
 
 /// Lays out lines that haven't been measured yet, a few milliseconds' worth per frame, so the scroll bar settles without the first frame paying for the whole file.
@@ -970,11 +1010,13 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
     let card = theme::card_frame()
         .inner_margin(COMMENT_PAD)
         .shadow(ui.style().visuals.popup_shadow);
+    let width = layout.wrap_width - card.total_margin().sum().x;
     egui::Area::new(field_id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(below + egui::vec2(0.0, COMMENT_GAP))
         .show(ui.ctx(), |ui| {
             card.show(ui, |ui| {
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = COMMENT_PAD as f32;
                 let focused = ui.memory(|memory| memory.has_focus(field_id));
                 if focused {
@@ -991,7 +1033,7 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
                                 .id(field_id)
                                 .frame(egui::Frame::NONE)
                                 .hint_text("Comment for Claude")
-                                .desired_width(COMMENT_WIDTH)
+                                .desired_width(f32::INFINITY)
                                 .desired_rows(3),
                         )
                     })
@@ -1035,14 +1077,25 @@ fn comment_field(ui: &egui::Ui, id: egui::Id, file: &mut OpenFile, layout: &Layo
         return;
     }
     ui.data_mut(|data| data.remove_temp::<()>(field_id));
-    if let Some(draft) = file.commenting.take()
-        && add
-        && !draft.text.trim().is_empty()
+    let editing = file.editing.take();
+    let Some(draft) = file
+        .commenting
+        .take()
+        .filter(|draft| add && !draft.text.trim().is_empty())
+    else {
+        return;
+    };
+    let comment = review::Comment {
+        text: draft.text.trim().to_owned(),
+        ..draft
+    };
+    match file
+        .comments
+        .iter()
+        .position(|saved| Some(saved) == editing.as_ref())
     {
-        file.comments.push(review::Comment {
-            text: draft.text.trim().to_owned(),
-            ..draft
-        });
+        Some(index) => file.comments[index] = comment,
+        None => file.comments.push(comment),
     }
 }
 

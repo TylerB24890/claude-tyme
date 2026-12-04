@@ -89,6 +89,10 @@ pub struct OpenFile {
     pub comments: Vec<Comment>,
     /// The comment being typed on a diff view. It stays open, text and all, until it is added or cancelled.
     pub commenting: Option<Comment>,
+    /// The saved comment the comment box is changing. It stays as it was if the box is cancelled.
+    pub editing: Option<Comment>,
+    /// A saved comment to send to Claude on its own, taken off the diff view.
+    pub sending: Option<Comment>,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
@@ -175,6 +179,8 @@ impl OpenFile {
             diff: None,
             comments: Vec::new(),
             commenting: None,
+            editing: None,
+            sending: None,
             modified: None,
         }
     }
@@ -480,9 +486,11 @@ impl OpenFiles {
         }
         let comments = std::mem::take(&mut old.comments);
         let commenting = old.commenting.take();
+        let editing = old.editing.take();
         self.files[index] = OpenFile {
             comments,
             commenting,
+            editing,
             ..OpenFile::diff_view(path, label, diff)
         };
     }

@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_commonmark::CommonMarkCache;
+use ropey::Rope;
 
 use crate::background::in_background;
+use crate::changes::DiffRow;
 use crate::editor::diagnostics::{self, Diagnostic};
 use crate::editor::format::Formatter;
 use crate::editor::lint::Linter;
@@ -18,13 +20,14 @@ use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
 use crate::render::file_pane::{self, PaneAction};
-use crate::render::theme::{CODE, STATUS_COLOR};
+use crate::render::theme::{self, ACCENT, BACKGROUND, CODE, ERROR, STATUS_COLOR};
 use crate::trust::Trust;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long typing has to stop before the project's linter looks at the unsaved text.
 const LINT_PAUSE: Duration = Duration::from_millis(800);
 const REVIEW_WIDTH: f32 = 520.0;
+const REVIEW_BUTTON: egui::Vec2 = egui::vec2(72.0, 26.0);
 
 struct ClaudeMerge {
     path: PathBuf,
@@ -73,6 +76,8 @@ pub struct Pane {
     trust: Trust,
     /// Set while the review of every diff's comments is open.
     reviewing: bool,
+    /// The file and comment whose text is open for editing in the review.
+    review_editing: Option<(usize, usize)>,
 }
 
 impl Pane {
@@ -127,6 +132,15 @@ impl Pane {
         if file.dirty() {
             file.preview = false;
         }
+        if let (Some(comment), Some(rows)) = (file.sending.take(), &file.diff) {
+            let prompt = review::prompt(
+                &file.label,
+                std::slice::from_ref(&comment),
+                rows,
+                file.doc.rope(),
+            );
+            return PaneRequest::SendToClaude(prompt);
+        }
         match action {
             PaneAction::Overwrite => {
                 if let Err(err) = file.overwrite() {
@@ -180,7 +194,7 @@ impl Pane {
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {
-                    for file in &mut self.files.files {
+                    for (index, file) in self.files.files.iter_mut().enumerate() {
                         let Some(rows) = &file.diff else {
                             continue;
                         };
@@ -188,42 +202,49 @@ impl Pane {
                             continue;
                         }
                         ui.label(egui::RichText::new(&file.label).strong());
+                        ui.add_space(8.0);
                         let text = file.doc.rope();
-                        file.comments.retain_mut(|comment| {
-                            let delete = ui
-                                .horizontal(|ui| {
-                                    let place = egui::RichText::new(review::place(comment))
-                                        .color(STATUS_COLOR);
-                                    ui.label(place);
-                                    if let Some(code) = review::code(comment, rows, text) {
-                                        let code =
-                                            egui::RichText::new(code).monospace().color(CODE);
-                                        ui.add(egui::Label::new(code).truncate());
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| ui.button("Delete").clicked(),
-                                    )
-                                    .inner
-                                })
-                                .inner;
-                            ui.add(
-                                egui::TextEdit::multiline(&mut comment.text)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(2),
-                            );
-                            ui.add_space(6.0);
-                            !delete
-                        });
+                        let mut deleted = None;
+                        for (number, comment) in file.comments.iter_mut().enumerate() {
+                            let editing = self.review_editing == Some((index, number));
+                            let (edit, delete) = review_card(ui, comment, rows, text, editing);
+                            if edit {
+                                self.review_editing = (!editing).then_some((index, number));
+                            }
+                            if delete {
+                                deleted = Some(number);
+                            }
+                            ui.add_space(10.0);
+                        }
+                        if let Some(number) = deleted {
+                            file.comments.remove(number);
+                            self.review_editing = None;
+                        }
                         ui.add_space(6.0);
                     }
                 });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                (
-                    ui.button("Send to Claude").clicked(),
-                    ui.button("Close").clicked(),
-                )
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let label = egui::RichText::new("Send to Claude")
+                    .color(BACKGROUND)
+                    .strong();
+                let send = ui
+                    .add(
+                        egui::Button::new(label)
+                            .fill(ACCENT)
+                            .corner_radius(6)
+                            .min_size(REVIEW_BUTTON),
+                    )
+                    .clicked();
+                let close = ui
+                    .add(
+                        egui::Button::new("Close")
+                            .corner_radius(6)
+                            .min_size(REVIEW_BUTTON),
+                    )
+                    .clicked();
+                (send, close)
             })
             .inner
         });
@@ -231,6 +252,7 @@ impl Pane {
         let empty = self.files.files.iter().all(|file| file.comments.is_empty());
         if send || close || empty || response.should_close() {
             self.reviewing = false;
+            self.review_editing = None;
         }
         if !send {
             return None;
@@ -546,6 +568,64 @@ fn save_file(file: &mut OpenFile, scratch: &Path, stem: &str) {
         Ok(_) => {}
         Err(err) => file.notice = save_failed(&err),
     }
+}
+
+/// One comment in the review: where it is, its text, and its Edit and Delete buttons. Returns whether each was clicked.
+fn review_card(
+    ui: &mut egui::Ui,
+    comment: &mut review::Comment,
+    rows: &[DiffRow],
+    text: &Rope,
+    editing: bool,
+) -> (bool, bool) {
+    theme::card_frame()
+        .inner_margin(14)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let buttons = ui
+                .horizontal(|ui| {
+                    let place = egui::RichText::new(review::place(comment)).color(STATUS_COLOR);
+                    ui.label(place);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let delete = egui::RichText::new("Delete").color(ERROR);
+                        let delete = ui
+                            .add(
+                                egui::Button::new(delete)
+                                    .corner_radius(6)
+                                    .min_size(REVIEW_BUTTON),
+                            )
+                            .clicked();
+                        let label = if editing { "Done" } else { "Edit" };
+                        let edit = ui
+                            .add(
+                                egui::Button::new(label)
+                                    .corner_radius(6)
+                                    .min_size(REVIEW_BUTTON),
+                            )
+                            .clicked();
+                        if let Some(code) = review::code(comment, rows, text) {
+                            let code = egui::RichText::new(code).monospace().color(CODE);
+                            ui.add(egui::Label::new(code).truncate());
+                        }
+                        (edit, delete)
+                    })
+                    .inner
+                })
+                .inner;
+            ui.add_space(10.0);
+            if editing {
+                ui.add(
+                    egui::TextEdit::multiline(&mut comment.text)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                );
+            } else {
+                ui.label(&comment.text);
+            }
+            buttons
+        })
+        .inner
 }
 
 #[cfg(test)]
