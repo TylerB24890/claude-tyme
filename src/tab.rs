@@ -371,7 +371,10 @@ impl Tab {
             let ghost = self.suggestion(ui.ctx());
             let ghost = ghost.as_deref();
             if self.mode.is_claude() {
-                self.input.show(ui, BoxKind::Claude, fonts, None, ghost);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    claude_mark(ui, egui::FontId::monospace(CLAUDE_ICON_SIZE));
+                    self.input.show(ui, BoxKind::Claude, fonts, None, ghost);
+                });
                 return;
             }
             let font = fonts.regular.clone();
@@ -942,6 +945,18 @@ fn claude_button(ui: &mut egui::Ui, font: egui::FontId) -> egui::Response {
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Run claude")
+}
+
+/// The button's place in Claude's box, lit so the box can't be mistaken for the shell's.
+fn claude_mark(ui: &mut egui::Ui, font: egui::FontId) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(font.size, font.size), egui::Sense::hover());
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "✳",
+        font,
+        CLAUDE,
+    );
 }
 
 #[cfg(test)]
