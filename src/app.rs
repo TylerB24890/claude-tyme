@@ -22,7 +22,7 @@ use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::server_panel::ServerPanel;
 use crate::render::sidebar::{self, Rename, SidebarAction};
-use crate::render::theme::{BACKGROUND, BORDER, ERROR, WINDOW, card_frame};
+use crate::render::theme::{BACKGROUND, BORDER, CLAUDE, ERROR, WINDOW, card_frame};
 use crate::render::title_bar::{self, Panels};
 use crate::selection::Selection;
 use crate::session::{Entry, Session, adopt_old_support_dir, support_dir};
@@ -861,7 +861,16 @@ impl eframe::App for App {
                     .exact_size(STRIP_ROWS * fonts.cell_height + 4.0 * STRIP_MARGIN)
                     .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
                     .show(ui, |ui| {
-                        let card = card_frame()
+                        let claude = self.tabs.get(&self.active).is_some_and(|tab| {
+                            let mode = tab.mode();
+                            mode.is_claude() && mode.box_active()
+                        });
+                        let mut frame = card_frame();
+                        if claude {
+                            frame =
+                                frame.stroke(egui::Stroke::new(1.0, CLAUDE.gamma_multiply(0.5)));
+                        }
+                        let card = frame
                             .inner_margin(STRIP_MARGIN)
                             .show(ui, |ui| {
                                 ui.set_min_size(ui.available_size());
