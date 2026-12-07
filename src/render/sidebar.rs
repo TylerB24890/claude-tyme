@@ -421,8 +421,10 @@ fn chevron(ui: &mut egui::Ui, group: GroupId, collapsed: bool) {
 
 fn group_row(ui: &mut egui::Ui, group: GroupId, name: &str, collapsed: bool) -> egui::Response {
     group_frame(ui, group, collapsed, |ui| {
-        ui.set_max_width((ui.max_rect().width() - TRAILING).max(0.0));
-        ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - TRAILING).max(0.0));
+            ui.add(egui::Label::new(RichText::new(name).size(14.0).color(TEXT)).truncate());
+        });
     })
     .response
     .interact(Sense::click_and_drag())
