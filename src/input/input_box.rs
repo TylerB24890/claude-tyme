@@ -307,6 +307,7 @@ fn paint_ghost(ui: &egui::Ui, output: &TextEditOutput, ghost: &str, font: FontId
     let color = ui.visuals().weak_text_color();
     let mut job = LayoutJob::default();
     job.wrap.max_width = output.galley.job.wrap.max_width;
+    job.first_row_min_height = end.height();
     job.append(ghost, end.min.x, TextFormat::simple(font, color));
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let pos = output.galley_pos + egui::vec2(0.0, end.min.y);
