@@ -151,6 +151,23 @@ fn staged_then_deleted(root: &Path, change: &Change) -> Option<Vec<u8>> {
     )
 }
 
+/// Local branch names, the most recently committed first; empty outside a repo.
+pub fn branches(dir: &Path) -> Vec<String> {
+    let refs = git(
+        dir,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:lstrip=2)",
+            "refs/heads",
+        ],
+    );
+    String::from_utf8_lossy(&refs.unwrap_or_default())
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Untracked files aren't in git's numbers, so their lines are counted from disk, skipping any too large to open.
 pub fn totals(source: &Source, changes: &[Change]) -> Totals {
     match source {

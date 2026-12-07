@@ -12,12 +12,13 @@ use eframe::egui;
 
 use crate::activity::{self, Activity};
 use crate::background::in_background;
+use crate::changes;
 use crate::editor::merge::claude_command;
 use crate::editor::open_file::OpenFiles;
 use crate::git::{RepoInfo, repo_info};
 use crate::input::completion;
 use crate::input::completion_list::CompletionList;
-use crate::input::highlight::{layout_job, load_names, tokenize};
+use crate::input::highlight::{Token, layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
 use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
@@ -42,6 +43,22 @@ use crate::trust::Trust;
 
 const CLAUDE_COMMAND: &str = "claude";
 const CLAUDE_ICON_SIZE: f32 = 18.0;
+const BRANCH_COMMANDS: [&str; 12] = [
+    "checkout",
+    "switch",
+    "merge",
+    "rebase",
+    "branch",
+    "push",
+    "pull",
+    "log",
+    "diff",
+    "reset",
+    "show",
+    "cherry-pick",
+];
+/// The word after these names a branch that doesn't exist yet.
+const NEW_BRANCH_FLAGS: [&str; 4] = ["-b", "-B", "-c", "-C"];
 
 pub enum TabEvent {
     Exit,
@@ -85,6 +102,8 @@ pub struct Tab {
     submit_pending: bool,
     pasted_images: usize,
     names: HashSet<String>,
+    branches: Vec<String>,
+    branches_load: Receiver<Vec<String>>,
     /// The shell's PATH, so project tools run the way they would at the prompt even when the app was opened from Finder.
     tool_path: Option<OsString>,
     cwd: PathBuf,
@@ -145,6 +164,8 @@ impl Tab {
             submit_pending: false,
             pasted_images: 0,
             names: HashSet::new(),
+            branches: Vec::new(),
+            branches_load: mpsc::channel().1,
             tool_path: None,
             cwd: dir.to_path_buf(),
             home: home.to_path_buf(),
@@ -210,6 +231,8 @@ impl Tab {
             }
             if signal == Signal::Prompt {
                 self.repo = repo_info(&self.cwd);
+                let cwd = self.cwd.clone();
+                self.branches_load = in_background(move || changes::branches(&cwd));
             }
             if let Some(note) = activity::note(&signal) {
                 self.note = note;
@@ -262,6 +285,9 @@ impl Tab {
         }
         if let Ok(entries) = self.claude_history_load.try_recv() {
             self.claude_history = History::new(entries);
+        }
+        if let Ok(branches) = self.branches_load.try_recv() {
+            self.branches = branches;
         }
         let (failed, saved) =
             self.pane
@@ -672,6 +698,11 @@ impl Tab {
         {
             return None;
         }
+        if !self.mode.is_claude()
+            && let Some(rest) = branch_suggestion(text, &self.branches)
+        {
+            return Some(rest);
+        }
         let history = match self.mode {
             Mode::Claude(_) => &self.claude_history,
             _ => &self.shell_history,
@@ -860,6 +891,37 @@ fn is_known(names: &HashSet<String>, cwd: &Path, home: &Path, word: &str) -> boo
         None => cwd.join(word),
     };
     word.contains('/') && path.exists()
+}
+
+/// The rest of the newest branch starting with the word typed last, when that word is a branch argument of a git command.
+fn branch_suggestion(text: &str, branches: &[String]) -> Option<String> {
+    if text.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let tokens = tokenize(text, &|_| true);
+    let command = tokens
+        .iter()
+        .rposition(|(_, token)| *token == Token::Command)?;
+    let words: Vec<&str> = tokens[command..]
+        .iter()
+        .map(|(range, _)| &text[range.clone()])
+        .filter(|word| !word.trim().is_empty())
+        .collect();
+    let [git, subcommand, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    let (word, before) = rest.split_last()?;
+    let naming_new = before
+        .last()
+        .is_some_and(|flag| NEW_BRANCH_FLAGS.contains(flag));
+    if *git != "git" || !BRANCH_COMMANDS.contains(subcommand) || word.starts_with('-') || naming_new
+    {
+        return None;
+    }
+    branches
+        .iter()
+        .find(|branch| branch.len() > word.len() && branch.starts_with(word))
+        .map(|branch| branch[word.len()..].to_owned())
 }
 
 /// Claude's folder-trust screen fires no hook, so it is spotted by its text.
