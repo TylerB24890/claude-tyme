@@ -22,6 +22,16 @@ pub enum ClaudeSignal {
     Paused,
     StopFailure,
     Idle,
+    /// A new, resumed or cleared session, so the session panel starts over. A compaction sends none.
+    Reset,
+    AgentStart,
+    AgentStop,
+    ToolStart,
+    /// A tool call that asked the user for permission.
+    Asked,
+    Denied,
+    /// Claude refreshed its status line, saved to the session folder.
+    Status,
 }
 
 impl ClaudeSignal {
@@ -36,6 +46,13 @@ impl ClaudeSignal {
             "paused" => Some(ClaudeSignal::Paused),
             "stop-failure" => Some(ClaudeSignal::StopFailure),
             "idle" => Some(ClaudeSignal::Idle),
+            "reset" => Some(ClaudeSignal::Reset),
+            "agent-start" => Some(ClaudeSignal::AgentStart),
+            "agent-stop" => Some(ClaudeSignal::AgentStop),
+            "tool-start" => Some(ClaudeSignal::ToolStart),
+            "asked" => Some(ClaudeSignal::Asked),
+            "denied" => Some(ClaudeSignal::Denied),
+            "status" => Some(ClaudeSignal::Status),
             _ => None,
         }
     }
@@ -151,6 +168,13 @@ mod tests {
         assert_eq!(
             parse_claude_event("paused"),
             Some(Signal::Claude(ClaudeSignal::Paused, String::new()))
+        );
+        assert_eq!(
+            parse_claude_event("tool-start;tu1;;Bash;echo a;b"),
+            Some(Signal::Claude(
+                ClaudeSignal::ToolStart,
+                "tu1;;Bash;echo a;b".into()
+            ))
         );
         assert_eq!(parse_claude_event("nonsense;x"), None);
     }
