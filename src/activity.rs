@@ -56,7 +56,14 @@ pub fn note(signal: &Signal) -> Option<Option<String>> {
                 .next()
                 .map(|first| first.to_uppercase().chain(chars).collect())
         }
-        ClaudeSignal::Idle => return None,
+        ClaudeSignal::Idle
+        | ClaudeSignal::Reset
+        | ClaudeSignal::AgentStart
+        | ClaudeSignal::AgentStop
+        | ClaudeSignal::ToolStart
+        | ClaudeSignal::Asked
+        | ClaudeSignal::Denied
+        | ClaudeSignal::Status => return None,
         _ => None,
     })
 }
@@ -94,6 +101,8 @@ mod tests {
             Some(Some("Rate limit".into()))
         );
         assert_eq!(with(ClaudeSignal::ToolDone, ""), Some(None));
+        assert_eq!(with(ClaudeSignal::Asked, ";;Bash"), None);
+        assert_eq!(with(ClaudeSignal::Status, ""), None);
         assert_eq!(note(&Signal::Submitted), None);
     }
 
