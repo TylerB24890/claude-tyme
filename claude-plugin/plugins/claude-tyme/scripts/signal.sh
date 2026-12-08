@@ -6,23 +6,52 @@ input=$(cat)
 field() {
   printf '%s' "$input" | plutil -extract "$1" raw -o - - 2>/dev/null
 }
-name=$1
-detail=
-case "$name" in
+preview() {
+  field tool_input.command || field tool_input.file_path || field tool_input.url || field tool_input.pattern
+}
+ids() {
+  printf '%s;%s;%s' "$(field tool_use_id)" "$(field agent_id)" "$(field tool_name)"
+}
+one_line() {
+  tr '\n\t' '  ' | cut -c1-80
+}
+send() {
+  printf '%s\n' "$(printf '%s' "$1" | tr -d '\000-\037')" >&3
+}
+exec 3<>"$events"
+case "$1" in
   session-start)
-    detail=$(field cwd)
+    cwd=$(field cwd)
+    send "session-start${cwd:+;$cwd}"
+    [ "$(field source)" = compact ] || send reset
     ;;
   stop)
-    [ "$(field background_tasks)" -gt 0 ] 2>/dev/null && name=paused
+    if [ "$(field background_tasks)" -gt 0 ] 2>/dev/null; then send paused; else send stop; fi
     ;;
   permission)
-    preview=$(field tool_input.command || field tool_input.file_path || field tool_input.url || field tool_input.pattern)
-    detail=$(printf '%s' "$(field tool_name)${preview:+: $preview}" | tr '\n\t' '  ' | cut -c1-80)
+    preview=$(preview)
+    detail=$(printf '%s' "$(field tool_name)${preview:+: $preview}" | one_line)
+    send "permission${detail:+;$detail}"
+    send "asked;$(ids)"
+    ;;
+  tool-start)
+    preview=$(preview)
+    send "tool-start;$(ids);$(printf '%s' "$preview" | one_line)"
+    ;;
+  denied)
+    send "denied;$(ids)"
+    ;;
+  agent-start)
+    send "agent-start;$(field agent_id);$(field agent_type)"
+    ;;
+  agent-stop)
+    send "agent-stop;$(field agent_id)"
     ;;
   stop-failure)
-    detail=$(field error)
+    error=$(field error)
+    send "stop-failure${error:+;$error}"
+    ;;
+  *)
+    send "$1"
     ;;
 esac
-detail=$(printf '%s' "$detail" | tr -d '\000-\037')
-exec 3<>"$events"
-printf '%s%s\n' "$name" "${detail:+;$detail}" >&3

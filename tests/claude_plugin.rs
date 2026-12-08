@@ -63,7 +63,7 @@ fn sequence(body: &str) -> String {
 fn signal_writes_the_event_inside_claude_tyme() {
     let (written, success) = run_signal("permission", true);
     assert!(success);
-    assert_eq!(written, sequence("permission"));
+    assert_eq!(written, "permission\nasked;;;\n");
 }
 
 #[test]
@@ -79,12 +79,12 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     let bash = r#"{"tool_name":"Bash","tool_input":{"command":"npm test"}}"#;
     assert_eq!(
         run_signal_with("permission", true, bash).0,
-        sequence("permission;Bash: npm test")
+        "permission;Bash: npm test\nasked;;;Bash\n"
     );
     let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/p/a \"b\".rs"}}"#;
     assert_eq!(
         run_signal_with("permission", true, edit).0,
-        sequence("permission;Edit: /p/a \"b\".rs")
+        "permission;Edit: /p/a \"b\".rs\nasked;;;Edit\n"
     );
     let long = format!(
         r#"{{"tool_name":"Bash","tool_input":{{"command":"echo one\n{}"}}}}"#,
@@ -92,7 +92,10 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     );
     assert_eq!(
         run_signal_with("permission", true, &long).0,
-        sequence(&format!("permission;Bash: echo one {}", "x".repeat(65)))
+        format!(
+            "permission;Bash: echo one {}\nasked;;;Bash\n",
+            "x".repeat(65)
+        )
     );
 }
 
@@ -101,9 +104,26 @@ fn session_start_carries_the_folder_claude_works_in() {
     let worktree = r#"{"cwd":"/Users/me/www/a-long-project-name/.claude/worktrees/bright-running-fox-with-a-longer-name"}"#;
     assert_eq!(
         run_signal_with("session-start", true, worktree).0,
-        sequence(
-            "session-start;/Users/me/www/a-long-project-name/.claude/worktrees/bright-running-fox-with-a-longer-name"
-        )
+        "session-start;/Users/me/www/a-long-project-name/.claude/worktrees/bright-running-fox-with-a-longer-name\nreset\n"
+    );
+    let compact = r#"{"cwd":"/p","source":"compact"}"#;
+    assert_eq!(
+        run_signal_with("session-start", true, compact).0,
+        sequence("session-start;/p")
+    );
+}
+
+#[test]
+fn tool_and_agent_signals_carry_their_ids() {
+    let tool = r#"{"tool_use_id":"tu1","agent_id":"ag1","tool_name":"Grep","tool_input":{"pattern":"a;b"}}"#;
+    assert_eq!(
+        run_signal_with("tool-start", true, tool).0,
+        sequence("tool-start;tu1;ag1;Grep;a;b")
+    );
+    let agent = r#"{"agent_id":"ag1","agent_type":"Explore"}"#;
+    assert_eq!(
+        run_signal_with("agent-start", true, agent).0,
+        sequence("agent-start;ag1;Explore")
     );
 }
 
@@ -150,6 +170,10 @@ fn hooks_cover_every_event() {
         "stop",
         "stop-failure",
         "idle",
+        "tool-start",
+        "agent-start",
+        "agent-stop",
+        "denied",
     ] {
         let wanted = format!("signal.sh\" {event}");
         assert!(
