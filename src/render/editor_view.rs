@@ -12,6 +12,7 @@ use crate::editor::assist::matching_bracket;
 use crate::editor::command::{
     Command, Motion, at_column, line_column, line_len, moved, selected_text, word_at,
 };
+use crate::editor::conflicts::{Accept, Part};
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::Selection;
 use crate::editor::folds::can_fold;
@@ -36,6 +37,8 @@ const BUBBLE: egui::Vec2 = egui::vec2(14.0, 10.0);
 const COMMENT_PAD: i8 = 12;
 const COMMENT_GAP: f32 = 4.0;
 const COMMENT_BUTTON: egui::Vec2 = egui::vec2(72.0, 26.0);
+/// The space either side of the bar between conflict actions.
+const LENS_GAP: f32 = 8.0;
 const NOTE_PAD: egui::Vec2 = egui::vec2(16.0, 12.0);
 const NOTE_GAP: f32 = 4.0;
 const BLINK_SECONDS: f64 = 0.5;
@@ -60,6 +63,8 @@ struct Layout {
     /// The screen row each line starts on, with one more entry for where the text ends. A line's rows include the comments shown under it.
     tops: Vec<u32>,
     notes: Vec<Note>,
+    /// The first line of each conflict with its actions shown in the row above.
+    lenses: Vec<usize>,
 }
 
 /// A saved diff comment, shown under the last line it covers.
@@ -83,9 +88,10 @@ impl Layout {
         self.tops.len() - 1
     }
 
-    /// The rows a line's text takes, without the comments under it.
+    /// The rows a line's text takes, without the comments under it or the conflict actions above the next line.
     fn rows(&self, line: usize) -> u32 {
-        self.tops[line + 1] - self.tops[line] - self.note_rows(line)
+        let lens = u32::from(self.lenses.contains(&(line + 1)));
+        self.tops[line + 1] - self.tops[line] - self.note_rows(line) - lens
     }
 
     fn note_rows(&self, line: usize) -> u32 {
@@ -141,6 +147,9 @@ pub fn show(
     if let Some(find) = &mut file.find {
         find.refresh(&mut file.doc);
     }
+    if file.diff.is_none() {
+        file.refresh_conflicts();
+    }
     if file.reveal {
         let rope = file.doc.rope();
         file.folds
@@ -161,6 +170,17 @@ pub fn show(
             *top += note.rows;
         }
     }
+    let lenses: Vec<usize> = file
+        .conflicts
+        .iter()
+        .map(|conflict| conflict.start)
+        .filter(|&line| editable && tops[line + 1] > tops[line])
+        .collect();
+    for &line in &lenses {
+        for top in &mut tops[line..] {
+            *top += 1;
+        }
+    }
     let height = TEXT_PAD.y + (tops[lines] + 1) as f32 * row_height;
     ScrollArea::vertical()
         .id_salt(id.with("scroll"))
@@ -178,6 +198,7 @@ pub fn show(
                 wrap_width,
                 tops,
                 notes,
+                lenses,
             };
             ui.data_mut(|data| {
                 let visible = (viewport.height() / row_height) as usize;
@@ -195,6 +216,7 @@ pub fn show(
             for (line, rows) in paint(ui, id, file, &layout, visible.clone()) {
                 file.wrap.measured(line, rows);
             }
+            let accepted = conflict_lenses(ui, id, file, &layout, visible.clone());
             match paint_notes(ui, &layout, visible, file.commenting.is_none()) {
                 Some(NoteAction::Edit(index)) => {
                     file.commenting = Some(file.comments[index].clone());
@@ -224,6 +246,9 @@ pub fn show(
                     file.doc.primary().after_wrap,
                 );
                 ui.scroll_to_rect(caret.expand2(egui::vec2(0.0, row_height)), None);
+            }
+            if let Some((index, accept)) = accepted {
+                file.accept(index, accept);
             }
             response
         })
@@ -1201,7 +1226,9 @@ fn paint(
             Some(LineKind::Removed) => Some(theme::DIFF_REMOVED),
             Some(LineKind::Hunk) => Some(CURRENT_LINE),
             Some(LineKind::Context) => None,
-            None => (current == Some(line)).then_some(CURRENT_LINE),
+            None => conflict_part(file, line)
+                .and_then(conflict_color)
+                .or((current == Some(line)).then_some(CURRENT_LINE)),
         };
         if let Some(color) = band_color {
             let height = galley.rows.len() as f32 * layout.row_height;
@@ -1233,6 +1260,21 @@ fn paint(
             }
         }
         painter.galley(origin, galley.clone(), CODE);
+        let side = match conflict_part(file, line) {
+            Some(Part::CurrentMarker) => Some("(Current Change)"),
+            Some(Part::IncomingMarker) => Some("(Incoming Change)"),
+            _ => None,
+        };
+        if let Some(side) = side {
+            let after = point(len) + egui::vec2(layout.digit, 0.0);
+            painter.text(
+                after,
+                Align2::LEFT_TOP,
+                side,
+                layout.font.clone(),
+                STATUS_COLOR,
+            );
+        }
         if file.folds.is_folded(line) {
             let after = point(len) + egui::vec2(layout.digit, 0.0);
             painter.text(
@@ -1311,6 +1353,87 @@ fn paint(
         line += 1;
     }
     measured
+}
+
+fn conflict_part(file: &OpenFile, line: usize) -> Option<Part> {
+    let index = file
+        .conflicts
+        .partition_point(|conflict| conflict.end < line);
+    file.conflicts.get(index)?.part(line)
+}
+
+fn conflict_color(part: Part) -> Option<egui::Color32> {
+    match part {
+        Part::CurrentMarker => Some(theme::CONFLICT_CURRENT_MARKER),
+        Part::Current => Some(theme::CONFLICT_CURRENT),
+        Part::BaseMarker => Some(theme::CONFLICT_BASE_MARKER),
+        Part::Base => Some(theme::CONFLICT_BASE),
+        Part::Middle => None,
+        Part::Incoming => Some(theme::CONFLICT_INCOMING),
+        Part::IncomingMarker => Some(theme::CONFLICT_INCOMING_MARKER),
+    }
+}
+
+/// Draws the accept actions in the row above each conflict, as links separated by bars. Returns the one clicked.
+fn conflict_lenses(
+    ui: &egui::Ui,
+    id: egui::Id,
+    file: &OpenFile,
+    layout: &Layout,
+    visible: Range<f32>,
+) -> Option<(usize, Accept)> {
+    const ACTIONS: [(&str, Accept); 3] = [
+        ("Accept Current Change", Accept::Current),
+        ("Accept Incoming Change", Accept::Incoming),
+        ("Accept Both Changes", Accept::Both),
+    ];
+    let font = FontId::proportional(layout.font.size - 2.0);
+    let painter = ui.painter();
+    let mut clicked = None;
+    for (index, conflict) in file.conflicts.iter().enumerate() {
+        if !layout.lenses.contains(&conflict.start) {
+            continue;
+        }
+        let top = layout.line_top(conflict.start) - layout.row_height;
+        if top > visible.end || top + layout.row_height < visible.start {
+            continue;
+        }
+        let mut x = layout.text_left();
+        for (position, (label, accept)) in ACTIONS.into_iter().enumerate() {
+            if position > 0 {
+                let bar = painter.text(
+                    egui::pos2(x + LENS_GAP, top + layout.row_height / 2.0),
+                    Align2::LEFT_CENTER,
+                    "|",
+                    font.clone(),
+                    STATUS_COLOR,
+                );
+                x = bar.right() + LENS_GAP;
+            }
+            let galley = ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            });
+            let at = egui::pos2(x, top + (layout.row_height - galley.size().y) / 2.0);
+            let rect = Rect::from_min_size(at, galley.size());
+            let response = ui
+                .interact(rect, id.with(("conflict", index, position)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let color = if response.hovered() {
+                TEXT
+            } else {
+                STATUS_COLOR
+            };
+            if response.hovered() {
+                painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, color));
+            }
+            painter.galley(at, galley, color);
+            if response.clicked() {
+                clicked = Some((index, accept));
+            }
+            x = rect.right();
+        }
+    }
+    clicked
 }
 
 /// The line number, the fold arrow, and the problems on the line as a tooltip.

@@ -431,6 +431,7 @@ impl Tab {
                 self.hand_to_claude(ui.ctx(), prompt);
             }
             PaneRequest::SendToClaude(prompt) => self.send_to_claude(ui.ctx(), prompt),
+            PaneRequest::Save => self.save_shown(ui.ctx()),
             PaneRequest::Merge {
                 path,
                 before,

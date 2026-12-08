@@ -1,5 +1,6 @@
 pub mod assist;
 pub mod command;
+pub mod conflicts;
 pub mod diagnostics;
 pub mod document;
 pub mod find;

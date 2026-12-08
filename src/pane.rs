@@ -55,6 +55,7 @@ pub enum PaneRequest {
     Close,
     HandToClaude(String),
     SendToClaude(String),
+    Save,
     Merge {
         path: PathBuf,
         before: String,
@@ -140,6 +141,9 @@ impl Pane {
                 file.doc.rope(),
             );
             return PaneRequest::SendToClaude(prompt);
+        }
+        if std::mem::take(&mut file.save_due) {
+            return PaneRequest::Save;
         }
         match action {
             PaneAction::Overwrite => {

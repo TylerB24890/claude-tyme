@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use super::command::word_at;
 use super::command::{self, Command};
+use super::conflicts::{self, Accept, Conflict};
 use super::diagnostics::{self, Diagnostic};
 use super::document::{After, Edit, Kind};
 use super::document::{Applied, Document, Selection, char_index};
@@ -93,6 +94,11 @@ pub struct OpenFile {
     pub editing: Option<Comment>,
     /// A saved comment to send to Claude on its own, taken off the diff view.
     pub sending: Option<Comment>,
+    /// Merge conflicts in the text, found again when the revision changes.
+    pub conflicts: Vec<Conflict>,
+    conflicts_at: Option<u64>,
+    /// A conflict was resolved and the file should be saved.
+    pub save_due: bool,
     pub diagnostics: Vec<Diagnostic>,
     /// Set whenever the text matches the disk again, which is when the project's linter should look at it.
     pub lint_due: bool,
@@ -181,6 +187,9 @@ impl OpenFile {
             commenting: None,
             editing: None,
             sending: None,
+            conflicts: Vec::new(),
+            conflicts_at: None,
+            save_due: false,
             modified: None,
         }
     }
@@ -327,6 +336,22 @@ impl OpenFile {
         let at = char_index(rope, line, column);
         self.doc.set_selections(vec![Selection::caret(at)]);
         self.reveal = true;
+    }
+
+    pub fn refresh_conflicts(&mut self) {
+        let revision = self.doc.revision();
+        if self.conflicts_at != Some(revision) {
+            self.conflicts = conflicts::find(self.doc.rope());
+            self.conflicts_at = Some(revision);
+        }
+    }
+
+    /// Replaces a conflict with the chosen side as one undoable edit, then asks for a save.
+    pub fn accept(&mut self, index: usize, accept: Accept) {
+        let edit = self.conflicts[index].resolve(self.doc.rope(), accept);
+        let applied = self.doc.edit(Kind::Other, vec![edit], After::Mapped);
+        self.absorb(&applied);
+        self.save_due = true;
     }
 
     pub fn set_text(&mut self, text: &str) {
