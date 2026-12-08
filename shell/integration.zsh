@@ -27,3 +27,12 @@ zle -N _claude_tyme_submit
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _claude_tyme_precmd
 add-zsh-hook preexec _claude_tyme_preexec
+
+claude() {
+  case $1 in
+    (accept-program|agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade)
+      command claude "$@" ;;
+    (*)
+      command claude --settings "{\"statusLine\":{\"type\":\"command\",\"command\":\"'$CLAUDE_TYME_ZSH_DIR/status.sh'\"}}" "$@" ;;
+  esac
+}

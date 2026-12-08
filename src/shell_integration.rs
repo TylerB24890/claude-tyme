@@ -3,7 +3,7 @@ use std::ffi::CString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +13,7 @@ pub const SUBMIT_KEY: &[u8] = b"\x1b[9999~";
 
 const ZSHENV: &str = include_str!("../shell/zshenv");
 const INTEGRATION: &str = include_str!("../shell/integration.zsh");
+const STATUS: &str = include_str!("../shell/status.sh");
 
 static SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -40,6 +41,9 @@ pub fn install(base: &Path) -> io::Result<ShellPaths> {
     fs::create_dir_all(&zsh_dir)?;
     write_atomic(&zsh_dir.join(".zshenv"), ZSHENV)?;
     write_atomic(&zsh_dir.join("integration.zsh"), INTEGRATION)?;
+    let status = zsh_dir.join("status.sh");
+    write_atomic(&status, STATUS)?;
+    fs::set_permissions(&status, fs::Permissions::from_mode(0o755))?;
 
     let paths = ShellPaths {
         zsh_dir,
