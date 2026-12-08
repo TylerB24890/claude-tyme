@@ -122,10 +122,7 @@ fn meter(
 ) {
     let response = ui
         .horizontal(|ui| {
-            ui.add_sized(
-                [24.0, ui.spacing().interact_size.y],
-                Label::new(RichText::new(name).font(font.clone()).color(STATUS_COLOR)),
-            );
+            text(ui, &format!("{name:<3}"), STATUS_COLOR, font);
             let label = format!("{percent:.0}%{suffix}");
             let galley = ui
                 .painter()
@@ -366,7 +363,11 @@ fn pips(ui: &mut Ui, level: usize, font: &FontId) {
             egui::pos2(rect.left() + pip as f32 * 5.0, rect.top()),
             egui::vec2(3.0, height),
         );
-        let color = if pip < level { CLAUDE } else { BORDER };
+        let color = if pip < level {
+            CLAUDE
+        } else {
+            STATUS_COLOR.gamma_multiply(0.35)
+        };
         ui.painter().rect_filled(pip_rect, 1.0, color);
     }
 }
