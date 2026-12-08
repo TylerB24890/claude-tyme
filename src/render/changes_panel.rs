@@ -228,6 +228,7 @@ pub fn status_mark(status: Status) -> (&'static str, egui::Color32) {
         Status::Deleted => ("D", ERROR),
         Status::Renamed => ("R", FOLDER),
         Status::Untracked => ("U", CLAUDE),
+        Status::Conflicted => ("!", ERROR),
     }
 }
 

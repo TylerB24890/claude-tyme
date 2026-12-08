@@ -11,6 +11,7 @@ pub enum Status {
     Deleted,
     Renamed,
     Untracked,
+    Conflicted,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -287,6 +288,7 @@ pub fn parse_status(porcelain: &[u8], root: &Path) -> Vec<Change> {
         let mut from = None;
         let status = match code {
             b"??" => Status::Untracked,
+            b"DD" | b"AU" | b"UD" | b"UA" | b"DU" | b"AA" | b"UU" => Status::Conflicted,
             [b'R', _] | [_, b'R'] => {
                 from = entries
                     .next()
@@ -495,7 +497,7 @@ mod tests {
     #[test]
     fn parse_status_reads_z_entries() {
         let porcelain =
-            b" M src/a.rs\0?? new file.txt\0D  gone.rs\0R  to.rs\0from.rs\0AM added.rs\0M  staged.rs\0";
+            b" M src/a.rs\0?? new file.txt\0D  gone.rs\0R  to.rs\0from.rs\0AM added.rs\0M  staged.rs\0UU both.rs\0";
         assert_eq!(
             parse_status(porcelain, Path::new("/r")),
             vec![
@@ -515,6 +517,7 @@ mod tests {
                     staged: true,
                     ..change("/r/staged.rs", "staged.rs", Status::Modified)
                 },
+                change("/r/both.rs", "both.rs", Status::Conflicted),
             ]
         );
     }
