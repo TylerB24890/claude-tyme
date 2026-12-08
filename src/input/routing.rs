@@ -44,6 +44,7 @@ pub enum Shortcut {
     CloseTab,
     ToggleTree,
     ToggleChanges,
+    ToggleSession,
     ToggleServers,
     Quit,
     Save,

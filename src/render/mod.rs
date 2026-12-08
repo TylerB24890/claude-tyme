@@ -8,6 +8,7 @@ pub mod grid_view;
 pub mod keymap;
 pub mod palette;
 pub mod server_panel;
+pub mod session_panel;
 pub mod sidebar;
 pub mod theme;
 pub mod title_bar;

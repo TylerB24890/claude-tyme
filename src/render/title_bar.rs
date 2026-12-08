@@ -16,9 +16,10 @@ const BUTTON: f32 = 22.0;
 pub struct Panels {
     pub tree: bool,
     pub changes: bool,
+    pub session: bool,
 }
 
-/// The new tab and explorer buttons on the left, the changed files button with its line counts on the right.
+/// The new tab and explorer buttons on the left; the changed files button with its line counts and the session button on the right.
 pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> Option<Shortcut> {
     let bar = ui.max_rect();
     let center = bar.center().y;
@@ -55,6 +56,9 @@ pub fn show(ui: &mut egui::Ui, open: Panels, totals: Totals, font: &FontId) -> O
         |ui| {
             if changes_button(ui, open.changes, totals, font) {
                 chosen = Some(Shortcut::ToggleChanges);
+            }
+            if icon_button(ui, Shortcut::ToggleSession, open.session, paint_pulse) {
+                chosen = Some(Shortcut::ToggleSession);
             }
         },
     );
@@ -132,6 +136,20 @@ fn paint_changes(painter: &Painter, center: Pos2, color: Color32) {
     painter.vline(plus.x, plus.y - half..=plus.y + half, stroke);
     let minus = center.y + ICON * 0.45;
     painter.hline(center.x - half..=center.x + half, minus, stroke);
+}
+
+fn paint_pulse(painter: &Painter, center: Pos2, color: Color32) {
+    let half = ICON / 2.0;
+    let points = [
+        (-1.0, 0.0),
+        (-0.4, 0.0),
+        (-0.15, -0.8),
+        (0.15, 0.8),
+        (0.4, 0.0),
+        (1.0, 0.0),
+    ]
+    .map(|(x, y)| center + egui::vec2(x * half, y * half));
+    painter.line(points.to_vec(), Stroke::new(1.5, color));
 }
 
 fn paint_plus(painter: &Painter, center: Pos2, color: Color32) {

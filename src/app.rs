@@ -21,6 +21,7 @@ use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
 use crate::render::server_panel::ServerPanel;
+use crate::render::session_panel;
 use crate::render::sidebar::{self, Rename, SidebarAction};
 use crate::render::theme::{BACKGROUND, BORDER, CLAUDE, ERROR, WINDOW, card_frame};
 use crate::render::title_bar::{self, Panels};
@@ -73,6 +74,7 @@ pub struct App {
     selection: Selection,
     renaming: Option<Rename>,
     show_tree: bool,
+    show_session: bool,
     trees: HashMap<PathBuf, FileTree>,
     changes: ChangesPanel,
     commands: CommandPalette,
@@ -121,6 +123,7 @@ impl App {
             selection: Selection::default(),
             renaming: None,
             show_tree: false,
+            show_session: false,
             trees: HashMap::new(),
             changes: ChangesPanel::default(),
             commands: CommandPalette::default(),
@@ -267,6 +270,7 @@ impl App {
             }
             Shortcut::ToggleTree => self.show_tree = !self.show_tree,
             Shortcut::ToggleChanges => self.changes.toggle(),
+            Shortcut::ToggleSession => self.show_session = !self.show_session,
             Shortcut::NewWorktreeTab => {
                 let Some(root) = self
                     .tabs
@@ -725,6 +729,7 @@ impl eframe::App for App {
                 let open = Panels {
                     tree: self.show_tree,
                     changes: self.changes.open,
+                    session: self.show_session,
                 };
                 let button = title_bar::show(ui, open, self.changes.totals(), &panel_font);
                 self.commands
@@ -772,7 +777,23 @@ impl eframe::App for App {
         if let Some((path, preview)) = tree_open {
             self.open_path(path, preview);
         }
-        self.show_changes(&ctx, ui, panel_font);
+        self.show_changes(&ctx, ui, panel_font.clone());
+        if self.show_session {
+            let tab = self.tabs.get(&self.active);
+            egui::Panel::right("session")
+                .resizable(true)
+                .default_size(SIDE_PANEL_WIDTH)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
+                .show(ui, |ui| {
+                    session_panel::show(
+                        ui,
+                        tab.and_then(Tab::stats),
+                        tab.is_some_and(Tab::busy),
+                        &panel_font,
+                    )
+                });
+        }
 
         if let Some((_, at)) = &self.open_error {
             let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());

@@ -37,6 +37,14 @@ impl AppMenu {
                 Code::KeyE,
             )),
         );
+        let toggle_session = MenuItem::new(
+            label(Shortcut::ToggleSession),
+            true,
+            Some(Accelerator::new(
+                Modifiers::META | Modifiers::SHIFT,
+                Code::KeyA,
+            )),
+        );
         let toggle_servers = MenuItem::new(label(Shortcut::ToggleServers), true, None);
         let quit = MenuItem::new(
             format!("Quit {APP_NAME}"),
@@ -62,7 +70,12 @@ impl AppMenu {
         let view_menu = Submenu::with_items(
             "View",
             true,
-            &[&toggle_tree, &toggle_changes, &toggle_servers],
+            &[
+                &toggle_tree,
+                &toggle_changes,
+                &toggle_session,
+                &toggle_servers,
+            ],
         )?;
         let window_menu = Submenu::with_items(
             "Window",
@@ -91,6 +104,7 @@ impl AppMenu {
                 (new_worktree_tab.id().clone(), Shortcut::NewWorktreeTab),
                 (toggle_tree.id().clone(), Shortcut::ToggleTree),
                 (toggle_changes.id().clone(), Shortcut::ToggleChanges),
+                (toggle_session.id().clone(), Shortcut::ToggleSession),
                 (toggle_servers.id().clone(), Shortcut::ToggleServers),
                 (quit.id().clone(), Shortcut::Quit),
             ],

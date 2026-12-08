@@ -49,6 +49,7 @@ pub const ACTIONS: &[Action] = &[
     },
     action(Shortcut::ToggleTree, "Toggle File Explorer", "⌘E"),
     action(Shortcut::ToggleChanges, "Toggle Changed Files", "⇧⌘E"),
+    action(Shortcut::ToggleSession, "Toggle Session Panel", "⇧⌘A"),
     action(Shortcut::ToggleServers, "Language Servers", ""),
     file_action(Shortcut::Save, "Save", "⌘S"),
     file_action(Shortcut::Find, "Find", "⌘F"),
@@ -149,6 +150,7 @@ mod tests {
             Shortcut::NewWorktreeTab,
             Shortcut::ToggleTree,
             Shortcut::ToggleChanges,
+            Shortcut::ToggleSession,
             Shortcut::ToggleServers,
         ] {
             assert!(!label(shortcut).is_empty());
