@@ -789,7 +789,7 @@ impl eframe::App for App {
                     session_panel::show(
                         ui,
                         tab.and_then(Tab::stats),
-                        tab.is_some_and(Tab::busy),
+                        tab.is_some_and(Tab::working),
                         &panel_font,
                     )
                 });
