@@ -89,6 +89,15 @@ impl ClaudeStats {
                     tools_run: 0,
                 });
             }
+            ClaudeSignal::Stop => {
+                for agent in self
+                    .agents
+                    .iter_mut()
+                    .filter(|agent| agent.stopped.is_none())
+                {
+                    agent.stopped = Some(now);
+                }
+            }
             ClaudeSignal::AgentStop => {
                 if let Some(agent) = self.running(detail) {
                     agent.stopped = Some(now);
@@ -271,6 +280,15 @@ mod tests {
         stats.usage = Usage::parse(r#"{"model":{"display_name":"Opus"}}"#);
         stats.apply(ClaudeSignal::Reset, "", Instant::now());
         assert!(stats.agents.is_empty() && stats.checks.is_empty() && stats.usage.is_none());
+    }
+
+    #[test]
+    fn stopping_ends_agents_that_never_reported_their_end() {
+        let stats = run(&[
+            (ClaudeSignal::AgentStart, "ag1;Explore"),
+            (ClaudeSignal::Stop, ""),
+        ]);
+        assert!(stats.agents[0].stopped.is_some());
     }
 
     #[test]
