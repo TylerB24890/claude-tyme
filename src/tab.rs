@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use alacritty_terminal::event::Event;
 use alacritty_terminal::grid::Scroll;
@@ -13,6 +15,7 @@ use eframe::egui;
 use crate::activity::{self, Activity};
 use crate::background::in_background;
 use crate::changes;
+use crate::claude_stats::{ClaudeStats, Usage};
 use crate::editor::merge::claude_command;
 use crate::editor::open_file::OpenFiles;
 use crate::git::{RepoInfo, repo_info};
@@ -82,6 +85,7 @@ pub struct Tab {
     launching: bool,
     mode: Mode,
     activity: Activity,
+    stats: ClaudeStats,
     /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
     note: Option<String>,
     /// Whether the changes panel shows everything since the branch split from the main branch, rather than uncommitted changes.
@@ -146,6 +150,7 @@ impl Tab {
             launching: false,
             mode: Mode::Starting,
             activity: Activity::Idle,
+            stats: ClaudeStats::default(),
             note: None,
             branch_changes: false,
             claude_dir: None,
@@ -203,6 +208,16 @@ impl Tab {
         let mut tool_done = false;
         for signal in self.session.signals() {
             self.activity = self.activity.next(&signal);
+            if let Signal::Claude(kind, detail) = &signal {
+                self.stats.apply(*kind, detail, Instant::now());
+            }
+            if matches!(signal, Signal::Claude(ClaudeSignal::Status, _))
+                && let Some(usage) = fs::read_to_string(self.paths.session_dir.join("status.json"))
+                    .ok()
+                    .and_then(|json| Usage::parse(&json))
+            {
+                self.stats.usage = Some(usage);
+            }
             match &signal {
                 Signal::Prompt => {
                     self.names = load_names(&self.paths.session_dir.join("names"));
@@ -595,6 +610,10 @@ impl Tab {
     /// Working, or paused with background work that will wake Claude again.
     pub fn busy(&self) -> bool {
         matches!(self.activity, Activity::Working | Activity::Paused)
+    }
+
+    pub fn stats(&self) -> Option<&ClaudeStats> {
+        self.mode.is_claude().then_some(&self.stats)
     }
 
     pub fn mark_seen(&mut self) {
