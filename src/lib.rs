@@ -3,6 +3,7 @@ pub mod activity;
 pub mod app;
 pub mod background;
 pub mod changes;
+pub mod claude_stats;
 pub mod editor;
 pub mod git;
 pub mod input;
