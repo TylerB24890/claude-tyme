@@ -135,14 +135,20 @@ impl Session {
     }
 
     /// Dropping a `Pty` waits for the child to exit, which a process that ignores SIGHUP never does, so it gets SIGKILL after a grace period.
+    /// The shell's descendants are gathered first: once the shell is gone, launchd adopts them and they would outlive the app.
     pub fn close(self) -> JoinHandle<()> {
         thread::spawn(move || {
             let pid = self.pty.child().id() as libc::pid_t;
-            unsafe { libc::kill(pid, libc::SIGHUP) };
+            let tree = descendants(pid);
+            for &each in tree.iter().chain([&pid]) {
+                unsafe { libc::kill(each, libc::SIGHUP) };
+            }
             let deadline = Instant::now() + KILL_AFTER;
-            while !exited(pid) {
+            while !exited(pid) || tree.iter().any(|&each| unsafe { libc::kill(each, 0) } == 0) {
                 if Instant::now() >= deadline {
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    for &each in tree.iter().chain([&pid]) {
+                        unsafe { libc::kill(each, libc::SIGKILL) };
+                    }
                     break;
                 }
                 thread::sleep(EXIT_POLL);
@@ -261,6 +267,16 @@ fn exited(pid: libc::pid_t) -> bool {
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
     let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
     result != 0 || info.si_pid != 0
+}
+
+fn descendants(pid: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut children = [0 as libc::pid_t; 1024];
+    let size = std::mem::size_of_val(&children) as libc::c_int;
+    let count = unsafe { libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), size) };
+    children[..usize::try_from(count).unwrap_or(0)]
+        .iter()
+        .flat_map(|&child| std::iter::once(child).chain(descendants(child)))
+        .collect()
 }
 
 /// alacritty_terminal opens the PTY non-blocking; our reader and writer threads block instead.
