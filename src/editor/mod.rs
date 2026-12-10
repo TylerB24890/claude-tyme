@@ -3,6 +3,7 @@ pub mod command;
 pub mod conflicts;
 pub mod diagnostics;
 pub mod document;
+pub mod file_ops;
 pub mod find;
 pub mod folds;
 pub mod format;

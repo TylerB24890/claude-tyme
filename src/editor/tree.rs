@@ -92,6 +92,28 @@ pub fn read_level(root: &Path, dir: &Path, ignored: bool) -> Vec<Node> {
     nodes
 }
 
+/// Git lists files only, so a folder with nothing in it is read from disk.
+fn add_empty_folders(root: &Path, dir: &Path, children: &mut Children) {
+    let empty: Vec<Node> = read_level(root, dir, false)
+        .into_iter()
+        .filter(|node| {
+            node.is_dir
+                && fs::read_dir(root.join(&node.path))
+                    .is_ok_and(|mut inside| inside.next().is_none())
+        })
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    let nodes = children.entry(dir.to_path_buf()).or_default();
+    for node in empty {
+        if !nodes.iter().any(|known| known.path == node.path) {
+            nodes.push(node);
+        }
+    }
+    sort(nodes);
+}
+
 impl FileTree {
     pub fn new(root: PathBuf, in_repo: bool) -> FileTree {
         FileTree {
@@ -194,10 +216,13 @@ impl FileTree {
                     &project_files::list(&root, true),
                     &project_files::ignored(&root),
                 );
-                for dir in expanded {
+                for dir in expanded.iter() {
                     children
                         .entry(dir.clone())
-                        .or_insert_with(|| read_level(&root, &dir, true));
+                        .or_insert_with(|| read_level(&root, dir, true));
+                }
+                for dir in std::iter::once(PathBuf::new()).chain(expanded) {
+                    add_empty_folders(&root, &dir, &mut children);
                 }
                 Loaded::All(children)
             }));

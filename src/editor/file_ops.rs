@@ -1,0 +1,118 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use objc2::ClassType;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
+
+/// Refuses a name that would land outside the folder it is typed in.
+pub fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("\"{name}\" is not a valid name"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn create(path: &Path, folder: bool) -> io::Result<()> {
+    if folder {
+        fs::create_dir(path)
+    } else {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(|_| ())
+    }
+}
+
+/// `fs::rename` replaces an existing file, so a taken name is refused first.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
+/// Copies a file or folder into `dir`, naming the copy the way Finder does when the name is taken.
+pub fn copy_into(from: &Path, dir: &Path) -> io::Result<PathBuf> {
+    if dir.starts_with(from) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a folder can't be copied into itself",
+        ));
+    }
+    let name = from.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let target = free_name(&dir.join(name));
+    copy_item(from, &target)?;
+    Ok(target)
+}
+
+fn copy_item(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return fs::copy(from, to).map(|_| ());
+    }
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        copy_item(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+fn free_name(wanted: &Path) -> PathBuf {
+    if fs::symlink_metadata(wanted).is_err() {
+        return wanted.to_path_buf();
+    }
+    let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = wanted
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|n| match n {
+            1 => wanted.with_file_name(format!("{stem} copy{extension}")),
+            n => wanted.with_file_name(format!("{stem} copy {n}{extension}")),
+        })
+        .find(|path| fs::symlink_metadata(path).is_err())
+        .unwrap_or_default()
+}
+
+pub fn trash(path: &Path) -> io::Result<()> {
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&file_url(path), None)
+        .map_err(|err| io::Error::other(err.localizedDescription().to_string()))
+}
+
+/// Puts the file on the macOS clipboard, so Finder can paste it too.
+pub fn copy_to_clipboard(path: &Path) {
+    let url = file_url(path);
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(&*url)]));
+}
+
+/// The files on the macOS clipboard, whether copied here or in Finder.
+pub fn clipboard_files() -> Vec<PathBuf> {
+    let board = NSPasteboard::generalPasteboard();
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    let Some(objects) = (unsafe { board.readObjectsForClasses_options(&classes, None) }) else {
+        return Vec::new();
+    };
+    objects
+        .iter()
+        .filter_map(|object| object.downcast::<NSURL>().ok())
+        .filter(|url| url.isFileURL())
+        .filter_map(|url| url.path())
+        .map(|path| PathBuf::from(path.to_string()))
+        .collect()
+}
+
+fn file_url(path: &Path) -> Retained<NSURL> {
+    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+}

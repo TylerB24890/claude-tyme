@@ -6,6 +6,7 @@ use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::changes::Source;
+use crate::editor::file_ops;
 use crate::editor::open_file::open_error_text;
 use crate::editor::tree::FileTree;
 use crate::input::completion;
@@ -16,7 +17,7 @@ use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
 use crate::render::changes_panel::ChangesPanel;
 use crate::render::command_palette::{Chosen, CommandPalette};
-use crate::render::file_tree::{self, TreeAction};
+use crate::render::file_tree::{self, Naming, Target, TreeAction};
 use crate::render::fonts::{self, TermFonts};
 use crate::render::grid_view::grid_size;
 use crate::render::palette::Palette;
@@ -73,6 +74,7 @@ pub struct App {
     quitting: bool,
     selection: Selection,
     renaming: Option<Rename>,
+    naming: Option<Naming>,
     show_tree: bool,
     show_session: bool,
     trees: HashMap<PathBuf, FileTree>,
@@ -122,6 +124,7 @@ impl App {
             quitting: false,
             selection: Selection::default(),
             renaming: None,
+            naming: None,
             show_tree: false,
             show_session: false,
             trees: HashMap::new(),
@@ -592,7 +595,7 @@ impl App {
             self.trees.remove(&root);
         }
         let tree = self.trees.entry(root.clone()).or_insert_with(|| {
-            let mut tree = FileTree::new(root, in_repo);
+            let mut tree = FileTree::new(root.clone(), in_repo);
             tree.reload();
             tree
         });
@@ -604,7 +607,6 @@ impl App {
         if tree.receive() {
             ui.ctx().request_repaint_after(TREE_POLL);
         }
-        let scroll_to = tree.take_reveal_row();
         let panel = egui::Panel::left("file-tree")
             .resizable(true)
             .default_size(SIDE_PANEL_WIDTH)
@@ -617,7 +619,7 @@ impl App {
                     shown,
                     &unsaved,
                     self.changes.changes(),
-                    scroll_to,
+                    &mut self.naming,
                     font,
                 )
             });
@@ -649,9 +651,92 @@ impl App {
                 }
                 None
             }
+            TreeAction::Name(naming) => {
+                let dir = match &naming.target {
+                    Target::New { dir, .. } => dir.strip_prefix(&tree.root).ok(),
+                    Target::Rename(_) => None,
+                };
+                if let Some(dir) = dir.filter(|dir| !dir.as_os_str().is_empty())
+                    && !tree.is_expanded(dir)
+                    && tree.toggle(dir)
+                {
+                    tree.load_dir(dir.to_path_buf());
+                }
+                self.naming = Some(naming);
+                None
+            }
+            TreeAction::Create(dir, name, folder) => {
+                let path = dir.join(&name);
+                let done =
+                    file_ops::check_name(&name).and_then(|()| file_ops::create(&path, folder));
+                (self.after_file_op(&root, done, &format!("create {name}")) && !folder)
+                    .then_some((path, false))
+            }
+            TreeAction::Rename(from, name) => {
+                let to = from.with_file_name(&name);
+                let done = file_ops::check_name(&name).and_then(|()| file_ops::rename(&from, &to));
+                if self.after_file_op(&root, done, &format!("rename {}", name_of(&from))) {
+                    for tab in self.tabs.values_mut() {
+                        let cwd = std::fs::canonicalize(tab.cwd()).unwrap_or_default();
+                        tab.files_mut()
+                            .moved(&from, &to, |path| completion::relative(path, &cwd));
+                    }
+                }
+                None
+            }
+            TreeAction::Duplicate(path) => {
+                let done = path
+                    .parent()
+                    .ok_or(std::io::ErrorKind::InvalidInput.into())
+                    .and_then(|dir| file_ops::copy_into(&path, dir))
+                    .map(|_| ());
+                self.after_file_op(&root, done, &format!("duplicate {}", name_of(&path)));
+                None
+            }
+            TreeAction::Paste(dir) => {
+                let done = file_ops::clipboard_files()
+                    .iter()
+                    .try_for_each(|file| file_ops::copy_into(file, &dir).map(|_| ()));
+                self.after_file_op(&root, done, "paste");
+                None
+            }
+            TreeAction::Delete(path) => {
+                let done = file_ops::trash(&path);
+                if self.after_file_op(&root, done, &format!("delete {}", name_of(&path))) {
+                    for tab in self.tabs.values_mut() {
+                        tab.files_mut().close_deleted(&path);
+                    }
+                }
+                None
+            }
             TreeAction::None => None,
         }
     }
+
+    /// Reloads the tree after a change on disk, or shows why it failed.
+    fn after_file_op(&mut self, root: &Path, done: std::io::Result<()>, what: &str) -> bool {
+        if let Some(tree) = self.trees.get_mut(root) {
+            tree.reload();
+        }
+        self.changes.mark_due();
+        match done {
+            Ok(()) => {
+                self.open_error = None;
+                true
+            }
+            Err(err) => {
+                self.open_error = Some((format!("Couldn't {what}: {err}"), Instant::now()));
+                false
+            }
+        }
+    }
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl eframe::App for App {
@@ -693,13 +778,13 @@ impl eframe::App for App {
         }
         if let Some(closing) = self.closing {
             self.confirm_close(&ctx, closing);
-        } else if self.renaming.is_none() && !self.commands.is_open() {
+        } else if self.renaming.is_none() && self.naming.is_none() && !self.commands.is_open() {
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
             }
         }
-        if (self.closing.is_some() || self.renaming.is_some())
+        if (self.closing.is_some() || self.renaming.is_some() || self.naming.is_some())
             && let Some(tab) = self.tabs.get_mut(&self.active)
         {
             tab.close_completion();
@@ -843,7 +928,11 @@ impl eframe::App for App {
                 let mut close_shown = None;
                 let mut goto = None;
                 if let Some(tab) = self.tabs.get_mut(&self.active) {
-                    if pressed_in(panel) || self.renaming.is_some() || self.commands.is_open() {
+                    if pressed_in(panel)
+                        || self.renaming.is_some()
+                        || self.naming.is_some()
+                        || self.commands.is_open()
+                    {
                         tab.set_pane_focused(false);
                     }
                     if !tab.files().files.is_empty() {

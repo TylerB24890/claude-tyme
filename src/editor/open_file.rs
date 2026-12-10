@@ -564,6 +564,30 @@ impl OpenFiles {
         self.shown = self.shown.min(self.files.len().saturating_sub(1));
     }
 
+    /// Points files at or inside `from` to where they now are inside `to`.
+    pub fn moved(&mut self, from: &Path, to: &Path, label: impl Fn(&Path) -> String) {
+        for file in &mut self.files {
+            if let Ok(rest) = file.path.strip_prefix(from) {
+                file.path = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+                file.label = label(&file.path);
+            }
+        }
+    }
+
+    /// Files with unsaved edits stay open, so their text isn't lost with the file.
+    pub fn close_deleted(&mut self, deleted: &Path) {
+        for index in (0..self.files.len()).rev() {
+            let file = &self.files[index];
+            if file.path.starts_with(deleted) && !file.dirty() {
+                self.close(index);
+            }
+        }
+    }
+
     pub fn shown_mut(&mut self) -> Option<&mut OpenFile> {
         self.files.get_mut(self.shown)
     }
