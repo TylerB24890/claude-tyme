@@ -1035,4 +1035,25 @@ mod tests {
         file.start_rename();
         assert_eq!(file.renaming, None);
     }
+
+    #[test]
+    fn moved_repoints_files_inside_a_renamed_folder() {
+        let (dir, mut files) = open_files(&["a.rs", "b.rs"]);
+        let label = |path: &Path| path.to_string_lossy().into_owned();
+        files.moved(&dir.join("a.rs"), &dir.join("sub/c.rs"), label);
+        assert_eq!(files.files[0].path, dir.join("sub/c.rs"));
+        assert_eq!(files.files[0].label, label(&dir.join("sub/c.rs")));
+        assert_eq!(files.files[1].path, dir.join("b.rs"));
+        files.moved(&dir.join("sub"), &dir.join("lib"), label);
+        assert_eq!(files.files[0].path, dir.join("lib/c.rs"));
+    }
+
+    #[test]
+    fn close_deleted_keeps_files_with_unsaved_edits() {
+        let (dir, mut files) = open_files(&["a.rs", "b.rs", "c.rs"]);
+        files.files[1].type_text("edit".into());
+        files.close_deleted(&dir);
+        assert_eq!(files.files.len(), 1);
+        assert_eq!(files.files[0].path, dir.join("b.rs"));
+    }
 }

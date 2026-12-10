@@ -116,3 +116,27 @@ pub fn clipboard_files() -> Vec<PathBuf> {
 fn file_url(path: &Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::fixture;
+
+    #[test]
+    fn copies_take_free_names_and_never_replace_a_file() {
+        let root = fixture();
+        fs::write(root.join("a.txt"), "a").unwrap();
+        fs::write(root.join(".env"), "").unwrap();
+        fs::create_dir_all(root.join("d/e")).unwrap();
+        fs::write(root.join("d/e/f"), "f").unwrap();
+        let copy = |from: &str| copy_into(&root.join(from), &root).unwrap();
+        assert_eq!(copy("a.txt"), root.join("a copy.txt"));
+        assert_eq!(copy("a.txt"), root.join("a copy 2.txt"));
+        assert_eq!(copy(".env"), root.join(".env copy"));
+        assert_eq!(copy("d"), root.join("d copy"));
+        assert_eq!(fs::read_to_string(root.join("d copy/e/f")).unwrap(), "f");
+        assert!(copy_into(&root.join("d"), &root.join("d/e")).is_err());
+        assert!(rename(&root.join("a.txt"), &root.join("a copy.txt")).is_err());
+        assert_eq!(fs::read_to_string(root.join("a copy.txt")).unwrap(), "a");
+    }
+}

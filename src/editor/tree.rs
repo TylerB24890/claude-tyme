@@ -514,6 +514,7 @@ mod tests {
         git(&root, &["init", "-q"]);
         fs::create_dir_all(root.join("target/sub")).unwrap();
         fs::write(root.join("target/sub/out"), "").unwrap();
+        fs::create_dir(root.join("zz")).unwrap();
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         let mut tree = FileTree::new(root.to_path_buf(), true);
         tree.reload();
@@ -523,6 +524,8 @@ mod tests {
         }
         assert_eq!(tree.take_reveal_row(), Some(2));
         assert!(tree.rows()[2].1.ignored);
+        assert_eq!(tree.rows()[3].1.path, Path::new("zz"));
+        assert!(!tree.rows()[3].1.ignored);
     }
 
     #[test]
