@@ -42,7 +42,8 @@ case "$1" in
     send_tool tool-start
     ;;
   denied)
-    send "denied;$(ids)"
+    preview=$(preview)
+    send_tool denied
     ;;
   agent-start)
     send "agent-start;$(field agent_id);$(field agent_type)"
