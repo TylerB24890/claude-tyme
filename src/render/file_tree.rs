@@ -70,63 +70,38 @@ pub fn show(
     let scroll_to = tree.take_reveal_row();
     let tree = &*tree;
     let mut action = TreeAction::None;
+
     let statuses: HashMap<&Path, Status> = changes
         .iter()
         .map(|change| (change.path.as_path(), change.status))
         .collect();
-    let changed_dirs: HashSet<&Path> = changes
-        .iter()
-        .flat_map(|change| {
-            change
-                .path
-                .ancestors()
-                .skip(1)
-                .take_while(|dir| dir.starts_with(&tree.root))
-        })
-        .collect();
+    let changed_dirs = folders_with_changes(changes, &tree.root);
     let rows = rows_with_naming(tree, naming.as_ref());
+
     let text_height = ui.fonts_mut(|f| f.row_height(&font));
     let row_height = text_height + 2.0 * ROW_MARGIN as f32;
     let margin = Margin::symmetric(6, ROW_MARGIN);
-    let mut drawn = false;
     ui.spacing_mut().item_spacing.y = 0.0;
+
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if let Some(row) = scroll_to {
         let offset = row as f32 * row_height - ui.available_height() / 2.0;
         area = area.vertical_scroll_offset(offset.max(0.0));
     }
+
+    let mut drawn = false;
     let output = area.show_rows(ui, row_height, rows.len(), |ui, range| {
         for row in &rows[range] {
             let (depth, node) = match *row {
                 Row::Node(depth, node) => (depth, node),
                 Row::Naming(depth) => {
-                    let folder = matches!(
-                        naming,
-                        Some(Naming {
-                            target: Target::New { folder: true, .. },
-                            ..
-                        })
-                    );
-                    list_row(ui, Color32::TRANSPARENT, 6, margin, Sense::hover(), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(depth as f32 * INDENT);
-                            ui.label(RichText::new(" ").font(font.clone()));
-                            let (icon, _) =
-                                ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
-                            if folder {
-                                paint_folder(ui.painter(), icon.center(), FOLDER);
-                            } else {
-                                paint_page(ui.painter(), icon.center(), STATUS_COLOR);
-                            }
-                            name_field(ui, naming, &font, &mut action);
-                        });
-                    });
+                    naming_row(ui, depth, naming, &font, text_height, margin, &mut action);
                     drawn = true;
                     continue;
                 }
             };
+
             let path = tree.root.join(&node.path);
-            let selected = shown == Some(path.as_path()) || tree.selection.contains(&path);
             let status = statuses.get(path.as_path()).copied();
             let renaming = matches!(
                 naming,
@@ -135,22 +110,18 @@ pub fn show(
                     ..
                 }) if *renamed == path
             );
-            let color = match status {
-                Some(status) => status_mark(status).1,
-                None if changed_dirs.contains(path.as_path()) => CHANGED_FOLDER,
-                None if node.ignored => STATUS_COLOR,
-                None => TEXT,
-            };
+            let color = row_color(status, changed_dirs.contains(path.as_path()), node);
             let dot = if unsaved.contains(&path.as_path()) {
                 " ●"
             } else {
                 ""
             };
-            let fill = if selected {
+            let fill = if shown == Some(path.as_path()) || tree.selection.contains(&path) {
                 SELECTED
             } else {
                 egui::Color32::TRANSPARENT
             };
+
             let response = list_row(ui, fill, 6, margin, Sense::click_and_drag(), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(depth as f32 * INDENT);
@@ -162,6 +133,7 @@ pub fn show(
                     ui.label(RichText::new(marker).font(font.clone()).color(STATUS_COLOR));
                     let (icon, _) = ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
                     paint_icon(ui.painter(), icon, node, &font);
+
                     if renaming {
                         name_field(ui, naming, &font, &mut action);
                     } else {
@@ -180,55 +152,146 @@ pub fn show(
                 drawn = true;
                 continue;
             }
-            let targets = || {
-                if tree.selection.contains(&path) {
-                    tree.selected()
-                } else {
-                    vec![path.clone()]
-                }
-            };
-            if (response.secondary_clicked() || response.drag_started())
-                && !tree.selection.contains(&path)
-            {
-                action = TreeAction::Select(path.clone());
-            }
-            if response.drag_started() {
-                egui::DragAndDrop::set_payload(ui.ctx(), Dragged(targets()));
-            }
-            if node.is_dir {
-                drop_target(ui, &response, &path, &mut action);
-            }
-            response.context_menu(|ui| {
-                row_menu(ui, &path, node, status.is_some(), targets(), &mut action);
-            });
-            if response.double_clicked() && !node.is_dir {
-                action = TreeAction::Open(node.path.clone(), false);
-            } else if response.clicked() {
-                let mods = ui.input(|i| i.modifiers);
-                action = if mods.command {
-                    TreeAction::SelectToggle(path)
-                } else if mods.shift {
-                    TreeAction::SelectTo(path)
-                } else if node.is_dir {
-                    TreeAction::Toggle(node.path.clone())
-                } else {
-                    TreeAction::Open(node.path.clone(), true)
-                };
-            }
+
+            row_events(
+                ui,
+                tree,
+                node,
+                path,
+                &response,
+                status.is_some(),
+                &mut action,
+            );
         }
     });
     if !drawn {
         *naming = None;
     }
+
+    space_below_rows(ui, &output, &tree.root, &mut action);
+    action
+}
+
+fn folders_with_changes<'a>(changes: &'a [Change], root: &Path) -> HashSet<&'a Path> {
+    changes
+        .iter()
+        .flat_map(|change| {
+            change
+                .path
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(root))
+        })
+        .collect()
+}
+
+fn row_color(status: Option<Status>, holds_changes: bool, node: &Node) -> Color32 {
+    match status {
+        Some(status) => status_mark(status).1,
+        None if holds_changes => CHANGED_FOLDER,
+        None if node.ignored => STATUS_COLOR,
+        None => TEXT,
+    }
+}
+
+/// The row where a new file or folder gets its name.
+fn naming_row(
+    ui: &mut egui::Ui,
+    depth: usize,
+    naming: &mut Option<Naming>,
+    font: &FontId,
+    text_height: f32,
+    margin: Margin,
+    action: &mut TreeAction,
+) {
+    let folder = matches!(
+        naming,
+        Some(Naming {
+            target: Target::New { folder: true, .. },
+            ..
+        })
+    );
+
+    list_row(ui, Color32::TRANSPARENT, 6, margin, Sense::hover(), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(depth as f32 * INDENT);
+            ui.label(RichText::new(" ").font(font.clone()));
+            let (icon, _) = ui.allocate_exact_size(vec2(ICON, text_height), Sense::hover());
+            if folder {
+                paint_folder(ui.painter(), icon.center(), FOLDER);
+            } else {
+                paint_page(ui.painter(), icon.center(), STATUS_COLOR);
+            }
+            name_field(ui, naming, font, action);
+        });
+    });
+}
+
+/// Turns what the pointer did to a row into the tree's action: selecting, dragging, dropping, its menu, or a click.
+fn row_events(
+    ui: &egui::Ui,
+    tree: &FileTree,
+    node: &Node,
+    path: PathBuf,
+    response: &egui::Response,
+    changed: bool,
+    action: &mut TreeAction,
+) {
+    let targets = || {
+        if tree.selection.contains(&path) {
+            tree.selected()
+        } else {
+            vec![path.clone()]
+        }
+    };
+
+    if (response.secondary_clicked() || response.drag_started()) && !tree.selection.contains(&path)
+    {
+        *action = TreeAction::Select(path.clone());
+    }
+    if response.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), Dragged(targets()));
+    }
+    if node.is_dir {
+        drop_target(ui, response, &path, action);
+    }
+    response.context_menu(|ui| {
+        row_menu(ui, &path, node, changed, targets(), action);
+    });
+
+    if response.double_clicked() && !node.is_dir {
+        *action = TreeAction::Open(node.path.clone(), false);
+    } else if response.clicked() {
+        let mods = ui.input(|i| i.modifiers);
+        *action = if mods.command {
+            TreeAction::SelectToggle(path)
+        } else if mods.shift {
+            TreeAction::SelectTo(path)
+        } else if node.is_dir {
+            TreeAction::Toggle(node.path.clone())
+        } else {
+            TreeAction::Open(node.path.clone(), true)
+        };
+    }
+}
+
+/// The empty space under the last row takes drops and the menu for the project's root folder.
+fn space_below_rows(
+    ui: &egui::Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<()>,
+    root: &Path,
+    action: &mut TreeAction,
+) {
     let inner = output.inner_rect;
     let below = inner.top() + output.content_size.y - output.state.clamped_offset().y;
-    if below < inner.bottom() {
-        let empty = Rect::from_min_max(pos2(inner.left(), below), inner.max);
-        let response = ui.interact(empty, ui.scope_id().with("tree-empty"), Sense::click());
-        drop_target(ui, &response, &tree.root, &mut action);
-        response.context_menu(|ui| folder_items(ui, &tree.root, &mut action));
+    if below >= inner.bottom() {
+        return;
     }
-    action
+
+    let empty = Rect::from_min_max(pos2(inner.left(), below), inner.max);
+    let response = ui.interact(empty, ui.scope_id().with("tree-empty"), Sense::click());
+    drop_target(ui, &response, root, action);
+    response.context_menu(|ui| folder_items(ui, root, action));
 }
 
 /// Outlines a folder the dragged rows can move into, and moves them there when dropped.
