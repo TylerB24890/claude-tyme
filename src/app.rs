@@ -829,6 +829,300 @@ impl App {
             }
         }
     }
+    /// A quit with unsaved files waits for the owner's answer.
+    fn hold_quit_for_unsaved(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.tabs.values().any(|tab| tab.files().has_unsaved())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = Some(Closing::Quit);
+        }
+    }
+
+    fn sync_languages(&mut self, ctx: &egui::Context) {
+        self.languages.begin(ctx);
+        for tab in self.tabs.values_mut() {
+            tab.sync_languages(ctx, &mut self.languages);
+        }
+        self.languages.end(ctx);
+        self.server_panel.show(ctx, &mut self.languages);
+    }
+
+    /// Keys go to the close prompt when one is open, to nothing while a name or the search bar is being typed in, and otherwise to shortcuts and the active tab.
+    fn route_keys(&mut self, ctx: &egui::Context) {
+        if let Some(closing) = self.closing {
+            self.confirm_close(ctx, closing);
+        } else if self.renaming.is_none() && self.naming.is_none() && !self.commands.is_open() {
+            if self.show_tree && self.tree_focused {
+                self.tree_keys(ctx);
+            }
+            self.handle_shortcuts(ctx);
+            if let Some(tab) = self.tabs.get_mut(&self.active) {
+                tab.route_input(ctx);
+            }
+        }
+
+        if (self.closing.is_some() || self.renaming.is_some() || self.naming.is_some())
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            tab.close_completion();
+        }
+    }
+
+    fn show_title_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, font: &egui::FontId) {
+        let in_repo = self.tabs.get(&self.active).is_some_and(Tab::in_repo);
+        let has_file = self
+            .tabs
+            .get(&self.active)
+            .is_some_and(Tab::has_editable_file);
+
+        let chosen = egui::Panel::top("titlebar")
+            .resizable(false)
+            .exact_size(TITLEBAR_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW))
+            .show(ui, |ui| {
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("drag"),
+                    egui::Sense::drag(),
+                );
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
+                let open = Panels {
+                    tree: self.show_tree,
+                    changes: self.changes.open,
+                    session: self.show_session,
+                };
+                let button = title_bar::show(ui, open, self.changes.totals(), font);
+                self.commands
+                    .show(ui, font.clone(), has_file, in_repo)
+                    .or(button.map(Chosen::Action))
+            })
+            .inner;
+
+        match chosen {
+            Some(Chosen::Open) => self.apply_shortcut(ctx, Shortcut::OpenPalette),
+            Some(Chosen::Action(action)) => self.apply_shortcut(ctx, action),
+            Some(Chosen::File(path)) => {
+                if let Some(full) = self.open_path(self.active_dir().join(path), true) {
+                    self.show_tree = true;
+                    self.reveal = Some(full);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn show_sidebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
+        let actions = egui::Panel::left("sidebar")
+            .resizable(false)
+            .exact_size(SIDEBAR_WIDTH)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
+            .show(ui, |ui| {
+                sidebar::show(
+                    ui,
+                    &self.layout,
+                    &rows,
+                    self.active,
+                    &self.selection,
+                    &mut self.renaming,
+                )
+            })
+            .inner;
+
+        for action in actions {
+            self.apply_sidebar(ctx, action);
+        }
+    }
+
+    fn show_session(&self, ui: &mut egui::Ui, font: &egui::FontId) {
+        let tab = self.tabs.get(&self.active);
+        egui::Panel::right("session")
+            .resizable(true)
+            .default_size(SIDE_PANEL_WIDTH)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
+            .show(ui, |ui| {
+                session_panel::show(
+                    ui,
+                    tab.and_then(Tab::stats),
+                    tab.is_some_and(Tab::working),
+                    font,
+                )
+            });
+    }
+
+    fn expire_open_error(&mut self, ctx: &egui::Context) {
+        if let Some((_, at)) = &self.open_error {
+            let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());
+            if left.is_zero() {
+                self.open_error = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+
+    /// The card that holds the terminal, with the file pane on its right and the input strip along its bottom.
+    fn show_main(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, fonts: &TermFonts) {
+        let frame = egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
+            left: 0,
+            right: INSET,
+            top: 0,
+            bottom: INSET,
+        });
+
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            let panel = ui.max_rect();
+            ui.painter().rect(
+                panel,
+                RADIUS,
+                BACKGROUND,
+                egui::Stroke::new(1.0, BORDER),
+                egui::StrokeKind::Inside,
+            );
+            self.show_open_error(ctx, ui, panel);
+
+            self.show_file_pane(ctx, ui, panel, fonts);
+
+            let strip = self.show_strip(ui, fonts);
+            if pressed_in(ctx, strip)
+                && let Some(tab) = self.tabs.get_mut(&self.active)
+            {
+                tab.clear_selection();
+            }
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.inner_margin(GRID_MARGIN))
+                .show(ui, |ui| {
+                    let rect = ui.available_rect_before_wrap();
+                    self.size = grid_size(rect, fonts);
+                    if let Some(tab) = self.tabs.get_mut(&self.active) {
+                        tab.fit(self.size);
+                        tab.show_grid(ui, rect, &self.palette, fonts);
+                    }
+                });
+        });
+    }
+
+    fn show_open_error(&self, ctx: &egui::Context, ui: &egui::Ui, panel: egui::Rect) {
+        let Some((error, _)) = &self.open_error else {
+            return;
+        };
+
+        let width = panel.width() - 2.0 * STRIP_MARGIN;
+        egui::Area::new(ui.scope_id().with("open-error"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel.min + egui::vec2(STRIP_MARGIN, STRIP_MARGIN))
+            .show(ctx, |ui| {
+                card_frame().inner_margin(STRIP_MARGIN).show(ui, |ui| {
+                    ui.set_width(width - 2.0 * STRIP_MARGIN);
+                    ui.label(egui::RichText::new(error).color(ERROR));
+                });
+            });
+    }
+
+    /// Shows the active tab's open files beside the terminal, then acts on a close click or a jump to another file.
+    fn show_file_pane(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        panel: egui::Rect,
+        fonts: &TermFonts,
+    ) {
+        let mut close_shown = None;
+        let mut goto = None;
+
+        if let Some(tab) = self.tabs.get_mut(&self.active) {
+            if pressed_in(ctx, panel)
+                || self.renaming.is_some()
+                || self.naming.is_some()
+                || self.commands.is_open()
+            {
+                tab.set_pane_focused(false);
+            }
+
+            if !tab.files().files.is_empty() {
+                egui::Panel::right("file-pane")
+                    .resizable(true)
+                    .default_size(ui.available_width() / 2.0)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        if pressed_in(ctx, ui.max_rect()) {
+                            tab.set_pane_focused(true);
+                        }
+                        let close = egui::Frame::NONE
+                            .inner_margin(GRID_MARGIN)
+                            .show(ui, |ui| tab.show_pane(ui, fonts))
+                            .inner;
+                        if close {
+                            close_shown = Some(tab.files().shown);
+                        }
+                    });
+                goto = tab.take_goto();
+            }
+        }
+
+        if let Some(index) = close_shown {
+            self.request_close_file(self.active, index);
+        }
+        if let Some(location) = goto
+            && self.open_path(location.path, false).is_some()
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+            && let Some(file) = tab.files_mut().shown_mut()
+        {
+            file.go_to(location.line, location.column);
+        }
+    }
+
+    /// Returns the strip's rect, so a press in it can clear the terminal's selection.
+    fn show_strip(&mut self, ui: &mut egui::Ui, fonts: &TermFonts) -> egui::Rect {
+        let strip = egui::Panel::bottom("strip")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(STRIP_ROWS * fonts.cell_height + 4.0 * STRIP_MARGIN)
+            .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
+            .show(ui, |ui| {
+                let claude = self.tabs.get(&self.active).is_some_and(|tab| {
+                    let mode = tab.mode();
+                    mode.is_claude() && mode.box_active()
+                });
+                let mut frame = card_frame();
+                if claude {
+                    frame = frame.stroke(egui::Stroke::new(1.0, CLAUDE.gamma_multiply(0.5)));
+                }
+
+                let card = frame
+                    .inner_margin(STRIP_MARGIN)
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        if let Some(tab) = self.tabs.get_mut(&self.active) {
+                            tab.show_strip(ui, fonts);
+                        }
+                    })
+                    .response
+                    .rect;
+                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                    tab.show_completion(ui, card, fonts);
+                }
+            });
+        strip.response.rect
+    }
+}
+
+fn pressed_in(ctx: &egui::Context, rect: egui::Rect) -> bool {
+    ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|pos| rect.contains(pos))
+    })
 }
 
 fn name_of(path: &Path) -> String {
@@ -857,13 +1151,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quitting
-            && self.tabs.values().any(|tab| tab.files().has_unsaved())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = Some(Closing::Quit);
-        }
+        self.hold_quit_for_unsaved(&ctx);
+
         self.menu
             .set_in_repo(self.tabs.get(&self.active).is_some_and(Tab::in_repo));
         for found in self.menu.shortcuts() {
@@ -871,97 +1160,18 @@ impl eframe::App for App {
         }
         self.update_tabs(&ctx);
         self.keep_awake.set(self.tabs.values().any(Tab::busy));
-        self.languages.begin(&ctx);
-        for tab in self.tabs.values_mut() {
-            tab.sync_languages(&ctx, &mut self.languages);
-        }
-        self.languages.end(&ctx);
-        self.server_panel.show(&ctx, &mut self.languages);
+        self.sync_languages(&ctx);
         if ctx.input(|i| i.focused)
             && let Some(tab) = self.tabs.get_mut(&self.active)
         {
             tab.mark_seen();
         }
-        if let Some(closing) = self.closing {
-            self.confirm_close(&ctx, closing);
-        } else if self.renaming.is_none() && self.naming.is_none() && !self.commands.is_open() {
-            if self.show_tree && self.tree_focused {
-                self.tree_keys(&ctx);
-            }
-            self.handle_shortcuts(&ctx);
-            if let Some(tab) = self.tabs.get_mut(&self.active) {
-                tab.route_input(&ctx);
-            }
-        }
-        if (self.closing.is_some() || self.renaming.is_some() || self.naming.is_some())
-            && let Some(tab) = self.tabs.get_mut(&self.active)
-        {
-            tab.close_completion();
-        }
+        self.route_keys(&ctx);
 
         let fonts = TermFonts::measure(&ctx, FONT_SIZE);
         let panel_font = egui::FontId::monospace(PANEL_FONT_SIZE);
-        let in_repo = self.tabs.get(&self.active).is_some_and(Tab::in_repo);
-        let has_file = self
-            .tabs
-            .get(&self.active)
-            .is_some_and(Tab::has_editable_file);
-        let chosen = egui::Panel::top("titlebar")
-            .resizable(false)
-            .exact_size(TITLEBAR_HEIGHT)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(WINDOW))
-            .show(ui, |ui| {
-                let drag = ui.interact(
-                    ui.max_rect(),
-                    ui.scope_id().with("drag"),
-                    egui::Sense::drag(),
-                );
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                let open = Panels {
-                    tree: self.show_tree,
-                    changes: self.changes.open,
-                    session: self.show_session,
-                };
-                let button = title_bar::show(ui, open, self.changes.totals(), &panel_font);
-                self.commands
-                    .show(ui, panel_font.clone(), has_file, in_repo)
-                    .or(button.map(Chosen::Action))
-            })
-            .inner;
-        match chosen {
-            Some(Chosen::Open) => self.apply_shortcut(&ctx, Shortcut::OpenPalette),
-            Some(Chosen::Action(action)) => self.apply_shortcut(&ctx, action),
-            Some(Chosen::File(path)) => {
-                if let Some(full) = self.open_path(self.active_dir().join(path), true) {
-                    self.show_tree = true;
-                    self.reveal = Some(full);
-                }
-            }
-            None => {}
-        }
-        let rows = self.tabs.iter().map(|(id, tab)| (*id, tab.row())).collect();
-        let actions = egui::Panel::left("sidebar")
-            .resizable(false)
-            .exact_size(SIDEBAR_WIDTH)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
-            .show(ui, |ui| {
-                sidebar::show(
-                    ui,
-                    &self.layout,
-                    &rows,
-                    self.active,
-                    &self.selection,
-                    &mut self.renaming,
-                )
-            })
-            .inner;
-        for action in actions {
-            self.apply_sidebar(&ctx, action);
-        }
+        self.show_title_bar(&ctx, ui, &panel_font);
+        self.show_sidebar(&ctx, ui);
 
         let tree_open = if self.show_tree {
             self.show_tree(ui, panel_font.clone())
@@ -973,152 +1183,10 @@ impl eframe::App for App {
         }
         self.show_changes(&ctx, ui, panel_font.clone());
         if self.show_session {
-            let tab = self.tabs.get(&self.active);
-            egui::Panel::right("session")
-                .resizable(true)
-                .default_size(SIDE_PANEL_WIDTH)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
-                .show(ui, |ui| {
-                    session_panel::show(
-                        ui,
-                        tab.and_then(Tab::stats),
-                        tab.is_some_and(Tab::working),
-                        &panel_font,
-                    )
-                });
+            self.show_session(ui, &panel_font);
         }
 
-        if let Some((_, at)) = &self.open_error {
-            let left = OPEN_ERROR_SHOWN.saturating_sub(at.elapsed());
-            if left.is_zero() {
-                self.open_error = None;
-            } else {
-                ctx.request_repaint_after(left);
-            }
-        }
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(egui::Margin {
-                left: 0,
-                right: INSET,
-                top: 0,
-                bottom: INSET,
-            }))
-            .show(ui, |ui| {
-                let panel = ui.max_rect();
-                let pressed_in = |rect: egui::Rect| {
-                    ctx.input(|i| {
-                        i.pointer.any_pressed()
-                            && i.pointer
-                                .press_origin()
-                                .is_some_and(|pos| rect.contains(pos))
-                    })
-                };
-                ui.painter().rect(
-                    panel,
-                    RADIUS,
-                    BACKGROUND,
-                    egui::Stroke::new(1.0, BORDER),
-                    egui::StrokeKind::Inside,
-                );
-                if let Some((error, _)) = &self.open_error {
-                    let width = panel.width() - 2.0 * STRIP_MARGIN;
-                    egui::Area::new(ui.scope_id().with("open-error"))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(panel.min + egui::vec2(STRIP_MARGIN, STRIP_MARGIN))
-                        .show(&ctx, |ui| {
-                            card_frame().inner_margin(STRIP_MARGIN).show(ui, |ui| {
-                                ui.set_width(width - 2.0 * STRIP_MARGIN);
-                                ui.label(egui::RichText::new(error).color(ERROR));
-                            });
-                        });
-                }
-                let mut close_shown = None;
-                let mut goto = None;
-                if let Some(tab) = self.tabs.get_mut(&self.active) {
-                    if pressed_in(panel)
-                        || self.renaming.is_some()
-                        || self.naming.is_some()
-                        || self.commands.is_open()
-                    {
-                        tab.set_pane_focused(false);
-                    }
-                    if !tab.files().files.is_empty() {
-                        egui::Panel::right("file-pane")
-                            .resizable(true)
-                            .default_size(ui.available_width() / 2.0)
-                            .frame(egui::Frame::NONE)
-                            .show(ui, |ui| {
-                                if pressed_in(ui.max_rect()) {
-                                    tab.set_pane_focused(true);
-                                }
-                                let close = egui::Frame::NONE
-                                    .inner_margin(GRID_MARGIN)
-                                    .show(ui, |ui| tab.show_pane(ui, &fonts))
-                                    .inner;
-                                if close {
-                                    close_shown = Some(tab.files().shown);
-                                }
-                            });
-                        goto = tab.take_goto();
-                    }
-                }
-                if let Some(index) = close_shown {
-                    self.request_close_file(self.active, index);
-                }
-                if let Some(location) = goto
-                    && self.open_path(location.path, false).is_some()
-                    && let Some(tab) = self.tabs.get_mut(&self.active)
-                    && let Some(file) = tab.files_mut().shown_mut()
-                {
-                    file.go_to(location.line, location.column);
-                }
-                let strip = egui::Panel::bottom("strip")
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .exact_size(STRIP_ROWS * fonts.cell_height + 4.0 * STRIP_MARGIN)
-                    .frame(egui::Frame::NONE.inner_margin(STRIP_MARGIN))
-                    .show(ui, |ui| {
-                        let claude = self.tabs.get(&self.active).is_some_and(|tab| {
-                            let mode = tab.mode();
-                            mode.is_claude() && mode.box_active()
-                        });
-                        let mut frame = card_frame();
-                        if claude {
-                            frame =
-                                frame.stroke(egui::Stroke::new(1.0, CLAUDE.gamma_multiply(0.5)));
-                        }
-                        let card = frame
-                            .inner_margin(STRIP_MARGIN)
-                            .show(ui, |ui| {
-                                ui.set_min_size(ui.available_size());
-                                if let Some(tab) = self.tabs.get_mut(&self.active) {
-                                    tab.show_strip(ui, &fonts);
-                                }
-                            })
-                            .response
-                            .rect;
-                        if let Some(tab) = self.tabs.get_mut(&self.active) {
-                            tab.show_completion(ui, card, &fonts);
-                        }
-                    });
-                if pressed_in(strip.response.rect)
-                    && let Some(tab) = self.tabs.get_mut(&self.active)
-                {
-                    tab.clear_selection();
-                }
-
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.inner_margin(GRID_MARGIN))
-                    .show(ui, |ui| {
-                        let rect = ui.available_rect_before_wrap();
-                        self.size = grid_size(rect, &fonts);
-                        if let Some(tab) = self.tabs.get_mut(&self.active) {
-                            tab.fit(self.size);
-                            tab.show_grid(ui, rect, &self.palette, &fonts);
-                        }
-                    });
-            });
+        self.expire_open_error(&ctx);
+        self.show_main(&ctx, ui, &fonts);
     }
 }
