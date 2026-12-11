@@ -41,16 +41,33 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Copies a file or folder into `dir`, naming the copy the way Finder does when the name is taken.
 pub fn copy_into(from: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let target = target_in(from, dir)?;
+    copy_item(from, &target)?;
+    Ok(target)
+}
+
+/// Moves a file or folder into `dir`, named the way a copy is when the name is taken.
+pub fn move_into(from: &Path, dir: &Path) -> io::Result<PathBuf> {
+    let target = target_in(from, dir)?;
+    fs::rename(from, &target)?;
+    Ok(target)
+}
+
+/// Whether dropping `paths` on `dir` moves anything: no folder goes into itself, and not every item is already there.
+pub fn can_move(paths: &[PathBuf], dir: &Path) -> bool {
+    !paths.iter().any(|path| dir.starts_with(path))
+        && paths.iter().any(|path| path.parent() != Some(dir))
+}
+
+fn target_in(from: &Path, dir: &Path) -> io::Result<PathBuf> {
     if dir.starts_with(from) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a folder can't be copied into itself",
+            "a folder can't go into itself",
         ));
     }
     let name = from.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let target = free_name(&dir.join(name));
-    copy_item(from, &target)?;
-    Ok(target)
+    Ok(free_name(&dir.join(name)))
 }
 
 fn copy_item(from: &Path, to: &Path) -> io::Result<()> {
@@ -127,7 +144,7 @@ mod tests {
     use crate::test_support::fixture;
 
     #[test]
-    fn copies_take_free_names_and_never_replace_a_file() {
+    fn copies_and_moves_take_free_names_and_never_replace_a_file() {
         let root = fixture();
         fs::write(root.join("a.txt"), "a").unwrap();
         fs::write(root.join(".env"), "").unwrap();
@@ -142,5 +159,16 @@ mod tests {
         assert!(copy_into(&root.join("d"), &root.join("d/e")).is_err());
         assert!(rename(&root.join("a.txt"), &root.join("a copy.txt")).is_err());
         assert_eq!(fs::read_to_string(root.join("a copy.txt")).unwrap(), "a");
+        let inside = |dir: &str| can_move(&[root.join("d"), root.join("a.txt")], &root.join(dir));
+        assert!(!inside("d"));
+        assert!(!inside("d/e"));
+        assert!(!inside(""));
+        assert!(inside("d copy"));
+        assert!(move_into(&root.join("d"), &root.join("d/e")).is_err());
+        fs::write(root.join("d/a.txt"), "inner").unwrap();
+        let moved = move_into(&root.join("a.txt"), &root.join("d")).unwrap();
+        assert_eq!(moved, root.join("d/a copy.txt"));
+        assert_eq!(fs::read_to_string(root.join("d/a.txt")).unwrap(), "inner");
+        assert!(!root.join("a.txt").exists());
     }
 }

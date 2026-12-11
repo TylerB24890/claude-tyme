@@ -48,7 +48,10 @@ pub enum TreeAction {
     Duplicate(PathBuf),
     Paste(PathBuf),
     Delete(Vec<PathBuf>),
+    Move(Vec<PathBuf>, PathBuf),
 }
+
+struct Dragged(Vec<PathBuf>);
 
 enum Row<'a> {
     Node(usize, &'a Node),
@@ -148,7 +151,7 @@ pub fn show(
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let response = list_row(ui, fill, 6, margin, Sense::click(), |ui| {
+            let response = list_row(ui, fill, 6, margin, Sense::click_and_drag(), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(depth as f32 * INDENT);
                     let marker = match (node.is_dir, tree.is_expanded(&node.path)) {
@@ -184,8 +187,16 @@ pub fn show(
                     vec![path.clone()]
                 }
             };
-            if response.secondary_clicked() && !tree.selection.contains(&path) {
+            if (response.secondary_clicked() || response.drag_started())
+                && !tree.selection.contains(&path)
+            {
                 action = TreeAction::Select(path.clone());
+            }
+            if response.drag_started() {
+                egui::DragAndDrop::set_payload(ui.ctx(), Dragged(targets()));
+            }
+            if node.is_dir {
+                drop_target(ui, &response, &path, &mut action);
             }
             response.context_menu(|ui| {
                 row_menu(ui, &path, node, status.is_some(), targets(), &mut action);
@@ -213,10 +224,33 @@ pub fn show(
     let below = inner.top() + output.content_size.y - output.state.clamped_offset().y;
     if below < inner.bottom() {
         let empty = Rect::from_min_max(pos2(inner.left(), below), inner.max);
-        ui.interact(empty, ui.scope_id().with("tree-empty"), Sense::click())
-            .context_menu(|ui| folder_items(ui, &tree.root, &mut action));
+        let response = ui.interact(empty, ui.scope_id().with("tree-empty"), Sense::click());
+        drop_target(ui, &response, &tree.root, &mut action);
+        response.context_menu(|ui| folder_items(ui, &tree.root, &mut action));
     }
     action
+}
+
+/// Outlines a folder the dragged rows can move into, and moves them there when dropped.
+fn drop_target(ui: &egui::Ui, response: &egui::Response, dir: &Path, action: &mut TreeAction) {
+    let accepts = |dragged: &Dragged| file_ops::can_move(&dragged.0, dir);
+    if response
+        .dnd_hover_payload::<Dragged>()
+        .is_some_and(|dragged| accepts(&dragged))
+    {
+        ui.painter().rect_stroke(
+            response.rect,
+            6,
+            Stroke::new(1.5, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(dragged) = response
+        .dnd_release_payload::<Dragged>()
+        .filter(|dragged| accepts(dragged))
+    {
+        *action = TreeAction::Move(dragged.0.clone(), dir.to_path_buf());
+    }
 }
 
 /// The tree's rows, with a row for a new file or folder at the top of the folder it goes in.

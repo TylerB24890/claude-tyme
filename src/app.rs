@@ -696,12 +696,20 @@ impl App {
                 let to = from.with_file_name(&name);
                 let done = file_ops::check_name(&name).and_then(|()| file_ops::rename(&from, &to));
                 if self.after_file_op(&root, done, &format!("rename {}", name_of(&from))) {
-                    for tab in self.tabs.values_mut() {
-                        let cwd = std::fs::canonicalize(tab.cwd()).unwrap_or_default();
-                        tab.files_mut()
-                            .moved(&from, &to, |path| completion::relative(path, &cwd));
-                    }
+                    self.tabs_follow(&from, &to);
                 }
+                None
+            }
+            TreeAction::Move(paths, dir) => {
+                let done = paths
+                    .iter()
+                    .filter(|from| from.parent() != Some(dir.as_path()))
+                    .try_for_each(|from| {
+                        let to = file_ops::move_into(from, &dir)?;
+                        self.tabs_follow(from, &to);
+                        Ok(())
+                    });
+                self.after_file_op(&root, done, &format!("move {}", names_of(&paths)));
                 None
             }
             TreeAction::Duplicate(path) => {
@@ -732,6 +740,14 @@ impl App {
                 None
             }
             TreeAction::None => None,
+        }
+    }
+
+    fn tabs_follow(&mut self, from: &Path, to: &Path) {
+        for tab in self.tabs.values_mut() {
+            let cwd = std::fs::canonicalize(tab.cwd()).unwrap_or_default();
+            tab.files_mut()
+                .moved(from, to, |path| completion::relative(path, &cwd));
         }
     }
 
