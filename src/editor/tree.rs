@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crate::background::in_background;
 use crate::project_files;
+use crate::selection::Selection;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -24,6 +25,7 @@ pub enum Loaded {
 pub struct FileTree {
     pub root: PathBuf,
     pub in_repo: bool,
+    pub selection: Selection<PathBuf>,
     children: Children,
     expanded: HashSet<PathBuf>,
     loading: Vec<Receiver<Loaded>>,
@@ -119,6 +121,7 @@ impl FileTree {
         FileTree {
             root: root.canonicalize().unwrap_or(root),
             in_repo,
+            selection: Selection::default(),
             children: Children::new(),
             expanded: HashSet::new(),
             loading: Vec::new(),
@@ -195,6 +198,20 @@ impl FileTree {
         let mut rows = Vec::new();
         self.collect_rows(Path::new(""), 0, &mut rows);
         rows
+    }
+
+    /// The selected rows as full paths in row order, leaving out rows inside a selected folder.
+    pub fn selected(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for (_, node) in self.rows() {
+            let path = self.root.join(&node.path);
+            if self.selection.contains(&path)
+                && !paths.last().is_some_and(|kept| path.starts_with(kept))
+            {
+                paths.push(path);
+            }
+        }
+        paths
     }
 
     fn collect_rows<'a>(&'a self, dir: &Path, depth: usize, rows: &mut Vec<(usize, &'a Node)>) {
@@ -397,6 +414,15 @@ mod tests {
                 ("b.md".to_string(), 0)
             ]
         );
+        let order: Vec<PathBuf> = ["src", "src/a.rs", "b.md"]
+            .iter()
+            .map(|path| tree.root.join(path))
+            .collect();
+        tree.selection.click(order[2].clone());
+        tree.selection.extend(order[0].clone(), &order);
+        assert_eq!(tree.selected(), [order[0].clone(), order[2].clone()]);
+        tree.selection.toggle(order[0].clone());
+        assert_eq!(tree.selected(), order[1..]);
     }
 
     #[test]

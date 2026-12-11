@@ -142,7 +142,7 @@ fn tab_entry(
     let Some(row) = rows.get(&id) else {
         return;
     };
-    let (response, close) = tab_row(ui, row, id == active, selection.contains(id));
+    let (response, close) = tab_row(ui, row, id == active, selection.contains(&id));
     if close {
         actions.push(SidebarAction::Close(id));
     }

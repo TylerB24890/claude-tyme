@@ -1,52 +1,60 @@
 use crate::layout::TabId;
 
-#[derive(Default)]
-pub struct Selection {
-    tabs: Vec<TabId>,
-    anchor: Option<TabId>,
+pub struct Selection<T = TabId> {
+    tabs: Vec<T>,
+    anchor: Option<T>,
 }
 
-impl Selection {
-    pub fn click(&mut self, tab: TabId) {
-        self.tabs = vec![tab];
+impl<T> Default for Selection<T> {
+    fn default() -> Self {
+        Selection {
+            tabs: Vec::new(),
+            anchor: None,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> Selection<T> {
+    pub fn click(&mut self, tab: T) {
+        self.tabs = vec![tab.clone()];
         self.anchor = Some(tab);
     }
 
-    pub fn toggle(&mut self, tab: TabId) {
-        if self.contains(tab) {
+    pub fn toggle(&mut self, tab: T) {
+        if self.contains(&tab) {
             self.tabs.retain(|t| *t != tab);
         } else {
             self.tabs.push(tab);
         }
     }
 
-    pub fn extend(&mut self, tab: TabId, order: &[TabId]) {
-        let position = |id: TabId| order.iter().position(|t| *t == id);
-        let range = self.anchor.and_then(position).zip(position(tab));
+    pub fn extend(&mut self, tab: T, order: &[T]) {
+        let position = |id: &T| order.iter().position(|t| t == id);
+        let range = self.anchor.as_ref().and_then(position).zip(position(&tab));
         self.tabs = match range {
             Some((a, b)) => order[a.min(b)..=a.max(b)].to_vec(),
             None => vec![tab],
         };
     }
 
-    pub fn contains(&self, tab: TabId) -> bool {
-        self.tabs.contains(&tab)
+    pub fn contains(&self, tab: &T) -> bool {
+        self.tabs.contains(tab)
     }
 
-    pub fn targets(&self, clicked: TabId, order: &[TabId]) -> Vec<TabId> {
-        if !self.contains(clicked) {
+    pub fn targets(&self, clicked: T, order: &[T]) -> Vec<T> {
+        if !self.contains(&clicked) {
             return vec![clicked];
         }
         order
             .iter()
-            .copied()
-            .filter(|tab| self.contains(*tab))
+            .filter(|tab| self.contains(tab))
+            .cloned()
             .collect()
     }
 
-    pub fn forget(&mut self, tab: TabId) {
+    pub fn forget(&mut self, tab: T) {
         self.tabs.retain(|t| *t != tab);
-        if self.anchor == Some(tab) {
+        if self.anchor.as_ref() == Some(&tab) {
             self.anchor = None;
         }
     }
@@ -65,8 +73,8 @@ mod tests {
         let mut s = Selection::default();
         s.click(TabId(1));
         s.click(TabId(2));
-        assert!(!s.contains(TabId(1)));
-        assert!(s.contains(TabId(2)));
+        assert!(!s.contains(&TabId(1)));
+        assert!(s.contains(&TabId(2)));
     }
 
     #[test]
@@ -74,10 +82,10 @@ mod tests {
         let mut s = Selection::default();
         s.click(TabId(1));
         s.toggle(TabId(3));
-        assert!(s.contains(TabId(3)));
+        assert!(s.contains(&TabId(3)));
         s.toggle(TabId(3));
-        assert!(!s.contains(TabId(3)));
-        assert!(s.contains(TabId(1)));
+        assert!(!s.contains(&TabId(3)));
+        assert!(s.contains(&TabId(1)));
     }
 
     #[test]
@@ -113,7 +121,7 @@ mod tests {
         let mut s = Selection::default();
         s.click(TabId(2));
         s.forget(TabId(2));
-        assert!(!s.contains(TabId(2)));
+        assert!(!s.contains(&TabId(2)));
         s.extend(TabId(3), &order);
         assert_eq!(s.targets(TabId(3), &order), vec![TabId(3)]);
     }

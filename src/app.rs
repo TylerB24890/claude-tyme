@@ -630,6 +630,7 @@ impl App {
         );
         match panel.inner {
             TreeAction::Toggle(dir) => {
+                tree.selection.click(tree.root.join(&dir));
                 if tree.toggle(&dir) {
                     tree.load_dir(dir);
                 }
@@ -637,7 +638,26 @@ impl App {
             }
             TreeAction::Open(path, preview) => {
                 self.commands.close();
-                Some((tree.root.join(path), preview))
+                let path = tree.root.join(path);
+                tree.selection.click(path.clone());
+                Some((path, preview))
+            }
+            TreeAction::Select(path) => {
+                tree.selection.click(path);
+                None
+            }
+            TreeAction::SelectToggle(path) => {
+                tree.selection.toggle(path);
+                None
+            }
+            TreeAction::SelectTo(path) => {
+                let order: Vec<PathBuf> = tree
+                    .rows()
+                    .iter()
+                    .map(|(_, node)| tree.root.join(&node.path))
+                    .collect();
+                tree.selection.extend(path, &order);
+                None
             }
             TreeAction::ViewChanges(path) => {
                 let ctx = ui.ctx().clone();
@@ -700,13 +720,15 @@ impl App {
                 self.after_file_op(&root, done, "paste");
                 None
             }
-            TreeAction::Delete(path) => {
-                let done = file_ops::trash(&path);
-                if self.after_file_op(&root, done, &format!("delete {}", name_of(&path))) {
+            TreeAction::Delete(paths) => {
+                let done = paths.iter().try_for_each(|path| {
+                    file_ops::trash(path)?;
                     for tab in self.tabs.values_mut() {
-                        tab.files_mut().close_deleted(&path);
+                        tab.files_mut().close_deleted(path);
                     }
-                }
+                    Ok(())
+                });
+                self.after_file_op(&root, done, &format!("delete {}", names_of(&paths)));
                 None
             }
             TreeAction::None => None,
@@ -737,6 +759,13 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+fn names_of(paths: &[PathBuf]) -> String {
+    match paths {
+        [path] => name_of(path),
+        _ => format!("{} items", paths.len()),
+    }
 }
 
 impl eframe::App for App {

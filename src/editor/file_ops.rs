@@ -89,12 +89,16 @@ pub fn trash(path: &Path) -> io::Result<()> {
         .map_err(|err| io::Error::other(err.localizedDescription().to_string()))
 }
 
-/// Puts the file on the macOS clipboard, so Finder can paste it too.
-pub fn copy_to_clipboard(path: &Path) {
-    let url = file_url(path);
+/// Puts the files on the macOS clipboard, so Finder can paste them too.
+pub fn copy_to_clipboard(paths: &[PathBuf]) {
+    let urls: Vec<Retained<NSURL>> = paths.iter().map(|path| file_url(path)).collect();
+    let objects: Vec<_> = urls
+        .iter()
+        .map(|url| ProtocolObject::from_ref(&**url))
+        .collect();
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
-    board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(&*url)]));
+    board.writeObjects(&NSArray::from_slice(&objects));
 }
 
 /// The files on the macOS clipboard, whether copied here or in Finder.

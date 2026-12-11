@@ -38,13 +38,16 @@ pub enum TreeAction {
     None,
     Toggle(PathBuf),
     Open(PathBuf, bool),
+    Select(PathBuf),
+    SelectToggle(PathBuf),
+    SelectTo(PathBuf),
     ViewChanges(PathBuf),
     Name(Naming),
     Create(PathBuf, String, bool),
     Rename(PathBuf, String),
     Duplicate(PathBuf),
     Paste(PathBuf),
-    Delete(PathBuf),
+    Delete(Vec<PathBuf>),
 }
 
 enum Row<'a> {
@@ -120,7 +123,7 @@ pub fn show(
                 }
             };
             let path = tree.root.join(&node.path);
-            let selected = shown == Some(path.as_path());
+            let selected = shown == Some(path.as_path()) || tree.selection.contains(&path);
             let status = statuses.get(path.as_path()).copied();
             let renaming = matches!(
                 naming,
@@ -174,13 +177,28 @@ pub fn show(
                 drawn = true;
                 continue;
             }
+            let targets = || {
+                if tree.selection.contains(&path) {
+                    tree.selected()
+                } else {
+                    vec![path.clone()]
+                }
+            };
+            if response.secondary_clicked() && !tree.selection.contains(&path) {
+                action = TreeAction::Select(path.clone());
+            }
             response.context_menu(|ui| {
-                row_menu(ui, &path, node, status.is_some(), &mut action);
+                row_menu(ui, &path, node, status.is_some(), targets(), &mut action);
             });
             if response.double_clicked() && !node.is_dir {
                 action = TreeAction::Open(node.path.clone(), false);
             } else if response.clicked() {
-                action = if node.is_dir {
+                let mods = ui.input(|i| i.modifiers);
+                action = if mods.command {
+                    TreeAction::SelectToggle(path)
+                } else if mods.shift {
+                    TreeAction::SelectTo(path)
+                } else if node.is_dir {
                     TreeAction::Toggle(node.path.clone())
                 } else {
                     TreeAction::Open(node.path.clone(), true)
@@ -300,28 +318,42 @@ fn folder_items(ui: &mut egui::Ui, dir: &Path, action: &mut TreeAction) {
     }
 }
 
-fn row_menu(ui: &mut egui::Ui, path: &Path, node: &Node, changed: bool, action: &mut TreeAction) {
+/// `targets` is what Copy and Delete act on; the other items show only when that is the clicked row alone.
+fn row_menu(
+    ui: &mut egui::Ui,
+    path: &Path,
+    node: &Node,
+    changed: bool,
+    targets: Vec<PathBuf>,
+    action: &mut TreeAction,
+) {
+    let single = targets.len() == 1 && targets[0] == path;
     let dir = if node.is_dir {
         path
     } else {
         path.parent().unwrap_or(path)
     };
-    folder_items(ui, dir, action);
-    ui.separator();
-    if ui.button("Copy").clicked() {
-        file_ops::copy_to_clipboard(path);
+    if single {
+        folder_items(ui, dir, action);
+        ui.separator();
     }
-    if !node.is_dir && ui.button("Duplicate").clicked() {
+    if ui.button("Copy").clicked() {
+        file_ops::copy_to_clipboard(&targets);
+    }
+    if single && !node.is_dir && ui.button("Duplicate").clicked() {
         *action = TreeAction::Duplicate(path.to_path_buf());
     }
-    if ui.button("Rename…").clicked() {
+    if single && ui.button("Rename…").clicked() {
         *action = TreeAction::Name(Naming {
             target: Target::Rename(path.to_path_buf()),
             text: node.name.clone(),
         });
     }
     if ui.button("Delete").clicked() {
-        *action = TreeAction::Delete(path.to_path_buf());
+        *action = TreeAction::Delete(targets);
+    }
+    if !single {
+        return;
     }
     ui.separator();
     if ui.button("Copy Path").clicked() {
