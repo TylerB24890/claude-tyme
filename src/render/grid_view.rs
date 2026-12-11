@@ -5,7 +5,7 @@ use alacritty_terminal::index::{Column, Direction, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
-use alacritty_terminal::term::{TermMode, point_to_viewport, viewport_to_point};
+use alacritty_terminal::term::{RenderableContent, TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2,
@@ -282,161 +282,209 @@ impl GridView {
         let emulator = session.emulator();
         let term = &emulator.term;
         let content = term.renderable_content();
-        let overrides = content.colors;
+        let (cursor, display_offset, overrides) =
+            (content.cursor, content.display_offset, content.colors);
         let default_bg = palette.cell_colors(&Cell::default(), overrides).1;
-        let selection = content.selection;
 
-        let mut fills: Vec<Fill> = Vec::new();
-        let mut runs: Vec<TextRun> = Vec::new();
+        let (fills, runs) = fills_and_runs(content, palette, &links, default_bg);
+        paint_fills(&painter, &fills, &cell_rect);
+        paint_runs(&painter, &runs, fonts, &cell_rect);
 
-        for indexed in content.display_iter {
-            if indexed
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            let Some(point) = point_to_viewport(content.display_offset, indexed.point) else {
-                continue;
-            };
-            let (line, col) = (point.line, point.column.0);
-            let width = if indexed.flags.contains(Flags::WIDE_CHAR) {
-                2
-            } else {
-                1
-            };
-            let (mut fg, mut bg) = palette.cell_colors(&indexed, overrides);
-            if indexed.hyperlink().is_some()
-                || links.iter().any(|link| link.contains(&indexed.point))
-            {
-                fg = LINK;
-            }
-            if selection.is_some_and(|range| range.contains(indexed.point)) {
-                bg = SELECTION_BACKGROUND;
-            }
-
-            if bg != default_bg {
-                match fills.last_mut() {
-                    Some(last) if last.line == line && last.end_col == col && last.color == bg => {
-                        last.end_col += width;
-                    }
-                    _ => fills.push(Fill {
-                        line,
-                        col,
-                        end_col: col + width,
-                        color: bg,
-                    }),
-                }
-            }
-
-            let style = indexed.flags & (Flags::BOLD | Flags::ITALIC);
-            let decoration = indexed.flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-            let zerowidth = indexed.zerowidth();
-            let mergeable = indexed.c.is_ascii() && zerowidth.is_none();
-
-            if let Some(last) = runs.last_mut()
-                && mergeable
-                && last.mergeable
-                && last.line == line
-                && last.end_col == col
-                && last.color == fg
-                && last.style == style
-                && last.decoration == decoration
-            {
-                last.text.push(indexed.c);
-                last.end_col += width;
-                continue;
-            }
-            if indexed.c == ' ' && zerowidth.is_none() && decoration.is_empty() {
-                continue;
-            }
-            let mut text = indexed.c.to_string();
-            text.extend(zerowidth.into_iter().flatten());
-            runs.push(TextRun {
-                line,
-                col,
-                end_col: col + width,
-                text,
-                color: fg,
-                style,
-                decoration,
-                mergeable,
-            });
-        }
-
-        for fill in &fills {
-            painter.rect_filled(
-                cell_rect(fill.line, fill.col, fill.end_col - fill.col),
-                0.0,
-                fill.color,
-            );
-        }
-
-        for run in &runs {
-            let area = cell_rect(run.line, run.col, run.end_col - run.col);
-            painter.text(
-                area.min,
-                Align2::LEFT_TOP,
-                &run.text,
-                font_for(fonts, run.style),
-                run.color,
-            );
-            let stroke = Stroke::new(1.0, run.color);
-            if run.decoration.intersects(Flags::ALL_UNDERLINES) {
-                let y = area.max.y - 1.0;
-                painter.hline(area.x_range(), y, stroke);
-            }
-            if run.decoration.contains(Flags::STRIKEOUT) {
-                painter.hline(area.x_range(), area.center().y, stroke);
-            }
-        }
-
-        let cursor = content.cursor;
         if !show_cursor || cursor.shape == CursorShape::Hidden {
             return;
         }
-        let Some(point) = point_to_viewport(content.display_offset, cursor.point) else {
+        let Some(point) = point_to_viewport(display_offset, cursor.point) else {
             return;
         };
-        let color = palette.cell_colors(
-            &Cell {
-                fg: alacritty_terminal::vte::ansi::Color::Named(NamedColor::Cursor),
-                ..Cell::default()
-            },
-            overrides,
-        );
-        let cursor_color = color.0;
+
+        let cursor_cell = Cell {
+            fg: alacritty_terminal::vte::ansi::Color::Named(NamedColor::Cursor),
+            ..Cell::default()
+        };
+        let color = palette.cell_colors(&cursor_cell, overrides).0;
         let area = cell_rect(point.line, point.column.0, 1);
-        match cursor.shape {
-            CursorShape::Block => {
-                painter.rect_filled(area, 0.0, cursor_color);
-                let under = &term.grid()[cursor.point.line][cursor.point.column];
-                painter.text(
-                    area.min,
-                    Align2::LEFT_TOP,
-                    under.c,
-                    font_for(fonts, under.flags),
-                    default_bg,
-                );
-            }
-            CursorShape::Beam => {
-                let beam = Rect::from_min_size(area.min, Vec2::new(2.0, area.height()));
-                painter.rect_filled(beam, 0.0, cursor_color);
-            }
-            CursorShape::Underline => {
-                let min = Pos2::new(area.min.x, area.max.y - 2.0);
-                painter.rect_filled(Rect::from_min_max(min, area.max), 0.0, cursor_color);
-            }
-            CursorShape::HollowBlock => {
-                painter.rect_stroke(
-                    area.shrink(0.5),
-                    0.0,
-                    Stroke::new(1.0, cursor_color),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            CursorShape::Hidden => {}
+        let under = &term.grid()[cursor.point.line][cursor.point.column];
+        paint_cursor(
+            &painter,
+            area,
+            cursor.shape,
+            under,
+            color,
+            default_bg,
+            fonts,
+        );
+    }
+}
+
+/// Groups the visible cells into background fills and text runs, so a row of like cells paints as one shape.
+fn fills_and_runs(
+    content: RenderableContent<'_>,
+    palette: &Palette,
+    links: &[Match],
+    default_bg: Color32,
+) -> (Vec<Fill>, Vec<TextRun>) {
+    let mut fills: Vec<Fill> = Vec::new();
+    let mut runs: Vec<TextRun> = Vec::new();
+
+    for indexed in content.display_iter {
+        if indexed
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
         }
+        let Some(point) = point_to_viewport(content.display_offset, indexed.point) else {
+            continue;
+        };
+        let (line, col) = (point.line, point.column.0);
+        let width = if indexed.flags.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        };
+
+        let (mut fg, mut bg) = palette.cell_colors(&indexed, content.colors);
+        if indexed.hyperlink().is_some() || links.iter().any(|link| link.contains(&indexed.point)) {
+            fg = LINK;
+        }
+        if content
+            .selection
+            .is_some_and(|range| range.contains(indexed.point))
+        {
+            bg = SELECTION_BACKGROUND;
+        }
+
+        if bg != default_bg {
+            match fills.last_mut() {
+                Some(last) if last.line == line && last.end_col == col && last.color == bg => {
+                    last.end_col += width;
+                }
+                _ => fills.push(Fill {
+                    line,
+                    col,
+                    end_col: col + width,
+                    color: bg,
+                }),
+            }
+        }
+
+        let style = indexed.flags & (Flags::BOLD | Flags::ITALIC);
+        let decoration = indexed.flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+        let zerowidth = indexed.zerowidth();
+        let mergeable = indexed.c.is_ascii() && zerowidth.is_none();
+
+        if let Some(last) = runs.last_mut()
+            && mergeable
+            && last.mergeable
+            && last.line == line
+            && last.end_col == col
+            && last.color == fg
+            && last.style == style
+            && last.decoration == decoration
+        {
+            last.text.push(indexed.c);
+            last.end_col += width;
+            continue;
+        }
+        if indexed.c == ' ' && zerowidth.is_none() && decoration.is_empty() {
+            continue;
+        }
+
+        let mut text = indexed.c.to_string();
+        text.extend(zerowidth.into_iter().flatten());
+        runs.push(TextRun {
+            line,
+            col,
+            end_col: col + width,
+            text,
+            color: fg,
+            style,
+            decoration,
+            mergeable,
+        });
+    }
+
+    (fills, runs)
+}
+
+fn paint_fills(
+    painter: &egui::Painter,
+    fills: &[Fill],
+    cell_rect: &impl Fn(usize, usize, usize) -> Rect,
+) {
+    for fill in fills {
+        painter.rect_filled(
+            cell_rect(fill.line, fill.col, fill.end_col - fill.col),
+            0.0,
+            fill.color,
+        );
+    }
+}
+
+fn paint_runs(
+    painter: &egui::Painter,
+    runs: &[TextRun],
+    fonts: &TermFonts,
+    cell_rect: &impl Fn(usize, usize, usize) -> Rect,
+) {
+    for run in runs {
+        let area = cell_rect(run.line, run.col, run.end_col - run.col);
+        painter.text(
+            area.min,
+            Align2::LEFT_TOP,
+            &run.text,
+            font_for(fonts, run.style),
+            run.color,
+        );
+
+        let stroke = Stroke::new(1.0, run.color);
+        if run.decoration.intersects(Flags::ALL_UNDERLINES) {
+            let y = area.max.y - 1.0;
+            painter.hline(area.x_range(), y, stroke);
+        }
+        if run.decoration.contains(Flags::STRIKEOUT) {
+            painter.hline(area.x_range(), area.center().y, stroke);
+        }
+    }
+}
+
+fn paint_cursor(
+    painter: &egui::Painter,
+    area: Rect,
+    shape: CursorShape,
+    under: &Cell,
+    color: Color32,
+    background: Color32,
+    fonts: &TermFonts,
+) {
+    match shape {
+        CursorShape::Block => {
+            painter.rect_filled(area, 0.0, color);
+            painter.text(
+                area.min,
+                Align2::LEFT_TOP,
+                under.c,
+                font_for(fonts, under.flags),
+                background,
+            );
+        }
+        CursorShape::Beam => {
+            let beam = Rect::from_min_size(area.min, Vec2::new(2.0, area.height()));
+            painter.rect_filled(beam, 0.0, color);
+        }
+        CursorShape::Underline => {
+            let min = Pos2::new(area.min.x, area.max.y - 2.0);
+            painter.rect_filled(Rect::from_min_max(min, area.max), 0.0, color);
+        }
+        CursorShape::HollowBlock => {
+            painter.rect_stroke(
+                area.shrink(0.5),
+                0.0,
+                Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        CursorShape::Hidden => {}
     }
 }
 
