@@ -25,10 +25,24 @@ pub struct Change {
     pub staged: bool,
 }
 
+/// Which of a repository's changes are listed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum View {
+    /// Since the last commit.
+    #[default]
+    Uncommitted,
+    /// Since the branch split from the main branch.
+    Branch,
+    /// What the worktree at this path changed since it split from the project's own checkout.
+    Worktree(PathBuf),
+}
+
 #[derive(Clone)]
 pub enum Source {
-    /// Changes in a repository: since HEAD, or with `branch` set, since the branch split from the main branch.
-    Git { root: PathBuf, branch: bool },
+    Git {
+        root: PathBuf,
+        view: View,
+    },
     Session {
         session_dir: PathBuf,
         root: PathBuf,
@@ -66,22 +80,22 @@ pub struct Diff {
 
 pub fn list(source: &Source) -> Vec<Change> {
     let mut changes = match source {
-        Source::Git { root, branch } => {
-            let root = &root.canonicalize().unwrap_or_else(|_| root.clone());
+        Source::Git { root, view } => {
+            let dir = work_dir(root, view);
+            let dir = &dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
             let status = git(
-                root,
+                dir,
                 &["status", "--porcelain", "-z", "--untracked-files=all"],
             )
-            .map(|out| parse_status(&out, root))
+            .map(|out| parse_status(&out, dir))
             .unwrap_or_default();
-            match branch.then(|| branch_base(root)).flatten() {
+
+            match base(root, view) {
                 Some(base) => {
-                    let committed = git(
-                        root,
-                        &["diff", "--name-status", "-z", "--no-renames", &base],
-                    )
-                    .map(|out| parse_name_status(&out, root))
-                    .unwrap_or_default();
+                    let committed =
+                        git(dir, &["diff", "--name-status", "-z", "--no-renames", &base])
+                            .map(|out| parse_name_status(&out, dir))
+                            .unwrap_or_default();
                     let untracked = status.into_iter().filter(|c| c.status == Status::Untracked);
                     committed.into_iter().chain(untracked).collect()
                 }
@@ -102,7 +116,7 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
     let empty = Path::new("/dev/null");
     let path = change.path.as_path();
     let output = match source {
-        Source::Git { root, branch } => match against(root, *branch) {
+        Source::Git { root, view } => match against(root, view) {
             Some(base) if change.status != Status::Untracked => {
                 let paths: Vec<_> = [Some(path), change.from.as_deref()]
                     .into_iter()
@@ -119,12 +133,12 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
                     "--",
                 ];
                 args.extend(paths.iter().map(AsRef::as_ref));
-                git(root, &args)
+                git(work_dir(root, view), &args)
             }
-            _ => git_diff(root, &[], &[empty, path]),
+            _ => git_diff(work_dir(root, view), &[], &[empty, path]),
         }
         .filter(|out| !out.is_empty())
-        .or_else(|| staged_then_deleted(root, change)),
+        .or_else(|| staged_then_deleted(work_dir(root, view), change)),
         Source::Session { session_dir, .. } => {
             let (before, after) = session_pair(session_dir, change);
             git_diff(session_dir, &[], &[&before, &after])
@@ -172,9 +186,10 @@ pub fn branches(dir: &Path) -> Vec<String> {
 /// Untracked files aren't in git's numbers, so their lines are counted from disk, skipping any too large to open.
 pub fn totals(source: &Source, changes: &[Change]) -> Totals {
     match source {
-        Source::Git { root, branch } => {
-            let base = against(root, *branch).unwrap_or_else(|| "--cached".to_owned());
-            let numstat = git(root, &["diff", "--numstat", "--no-ext-diff", &base]);
+        Source::Git { root, view } => {
+            let base = against(root, view).unwrap_or_else(|| "--cached".to_owned());
+            let dir = work_dir(root, view);
+            let numstat = git(dir, &["diff", "--numstat", "--no-ext-diff", &base]);
             let mut sum = parse_numstat(&String::from_utf8_lossy(&numstat.unwrap_or_default()));
             for change in changes.iter().filter(|c| c.status == Status::Untracked) {
                 if fs::metadata(&change.path).is_ok_and(|meta| meta.len() <= MAX_OPEN_BYTES)
@@ -202,17 +217,62 @@ pub fn totals(source: &Source, changes: &[Change]) -> Totals {
     }
 }
 
-/// What changes are measured from: the branch's split from the main branch when asked for and found, else HEAD, or None in a repository with no commits.
-fn against(root: &Path, branch: bool) -> Option<String> {
-    branch
-        .then(|| branch_base(root))
-        .flatten()
-        .or_else(|| git(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(|_| "HEAD".to_owned()))
+/// The worktrees Claude made under the project's `.claude/worktrees` folder.
+pub fn worktrees(root: &Path) -> Vec<PathBuf> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let made_in = root.join(".claude/worktrees");
+    let listed = git(&root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+
+    String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .filter(|path| path.starts_with(&made_in))
+        .collect()
+}
+
+/// The folder git runs in: the viewed worktree, else the project.
+fn work_dir<'a>(root: &'a Path, view: &'a View) -> &'a Path {
+    match view {
+        View::Worktree(path) => path,
+        View::Uncommitted | View::Branch => root,
+    }
+}
+
+/// The commit a view's changes are measured from, when that isn't HEAD.
+fn base(root: &Path, view: &View) -> Option<String> {
+    match view {
+        View::Uncommitted => None,
+        View::Branch => branch_base(root),
+        View::Worktree(path) => fork_point(path, root),
+    }
+}
+
+/// What changes are measured from: the view's base when it has one and it is found, else HEAD, or None in a repository with no commits.
+fn against(root: &Path, view: &View) -> Option<String> {
+    base(root, view).or_else(|| {
+        git(
+            work_dir(root, view),
+            &["rev-parse", "--verify", "-q", "HEAD"],
+        )
+        .map(|_| "HEAD".to_owned())
+    })
+}
+
+/// The commit where a worktree split from what the project has checked out.
+fn fork_point(worktree: &Path, root: &Path) -> Option<String> {
+    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).map(text)?;
+    git(worktree, &["merge-base", "HEAD", &head])
+        .map(text)
+        .filter(|base| !base.is_empty())
+}
+
+fn text(out: Vec<u8>) -> String {
+    String::from_utf8_lossy(&out).trim().to_owned()
 }
 
 /// The commit where HEAD's branch split from the main branch: the remote's default branch, else a local main, master or trunk.
 fn branch_base(root: &Path) -> Option<String> {
-    let text = |out: Vec<u8>| String::from_utf8_lossy(&out).trim().to_owned();
     let main = git(
         root,
         &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
@@ -585,7 +645,7 @@ mod tests {
         fs::write(root.join("new.txt"), "a\n\nc").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
-            branch: false,
+            view: View::Uncommitted,
         };
         let changes = list(&source);
         assert_eq!(
@@ -618,7 +678,7 @@ mod tests {
         fs::remove_file(root.join("staged.txt")).unwrap();
         let source = Source::Git {
             root: link,
-            branch: false,
+            view: View::Uncommitted,
         };
         let changes = list(&source);
         assert_eq!(
@@ -696,7 +756,7 @@ mod tests {
         fs::write(root.join("i.tsx"), "B\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
-            branch: false,
+            view: View::Uncommitted,
         };
         let change = list(&source)
             .into_iter()
@@ -716,7 +776,7 @@ mod tests {
         fs::write(root.join("a.txt"), "b\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
-            branch: false,
+            view: View::Uncommitted,
         };
         let changes = list(&source);
         assert_eq!(
@@ -726,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn branch_mode_lists_everything_since_the_branch_left_main() {
+    fn branch_and_worktree_views_list_everything_since_they_split() {
         let root = fixture();
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(root.join("a.txt"), "one\n").unwrap();
@@ -740,7 +800,7 @@ mod tests {
         fs::write(root.join("c.txt"), "loose\n").unwrap();
         let branch = Source::Git {
             root: root.to_path_buf(),
-            branch: true,
+            view: View::Branch,
         };
         let labels = |source: &Source| -> Vec<(String, Status)> {
             list(source)
@@ -758,7 +818,7 @@ mod tests {
         );
         let uncommitted = Source::Git {
             root: root.to_path_buf(),
-            branch: false,
+            view: View::Uncommitted,
         };
         assert_eq!(
             labels(&uncommitted),
@@ -776,6 +836,33 @@ mod tests {
                 removed: 1
             }
         );
+
+        let agent = root.join(".claude/worktrees/agent-1");
+        let made = agent.to_string_lossy().into_owned();
+        git(&root, &["worktree", "add", "-q", "-b", "agent", &made]);
+        fs::write(agent.join("b.txt"), "changed\n").unwrap();
+        git(&agent, &["commit", "-q", "-am", "agent work"]);
+        fs::write(agent.join("d.txt"), "loose\n").unwrap();
+        let found = worktrees(&root);
+        assert_eq!(found, [agent.canonicalize().unwrap()]);
+        let worktree = Source::Git {
+            root: root.to_path_buf(),
+            view: View::Worktree(found[0].clone()),
+        };
+        assert_eq!(
+            labels(&worktree),
+            [
+                ("b.txt".to_owned(), Status::Modified),
+                ("d.txt".to_owned(), Status::Untracked),
+            ]
+        );
+        assert_eq!(
+            totals(&worktree, &list(&worktree)),
+            Totals {
+                added: 2,
+                removed: 1
+            }
+        );
     }
 
     #[test]
@@ -788,7 +875,7 @@ mod tests {
         fs::remove_file(root.join("b.txt")).unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
-            branch: false,
+            view: View::Uncommitted,
         };
         let changes = list(&source);
         assert_eq!(changes.len(), 2);

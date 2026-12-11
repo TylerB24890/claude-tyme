@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use eframe::egui::{self, FontId, Label, Margin, RichText, Sense};
 
 use crate::background::in_background;
-use crate::changes::{self, Change, Diff, Source, Status, Totals};
+use crate::changes::{self, Change, Diff, Source, Status, Totals, View};
 use crate::layout::TabId;
 use crate::render::theme::{
     ACCENT, CLAUDE, ERROR, FOLDER, ROW_MARGIN, SELECTED, STATUS_COLOR, TEXT, WARNING,
@@ -21,7 +21,7 @@ pub struct Opened {
     pub refreshed: bool,
 }
 
-type Listed = (Vec<Change>, Totals);
+type Listed = (Vec<Change>, Totals, Vec<PathBuf>);
 
 /// The changed files for the active tab, read from git off the UI thread.
 #[derive(Default)]
@@ -29,6 +29,8 @@ pub struct ChangesPanel {
     pub open: bool,
     changes: Vec<Change>,
     totals: Totals,
+    /// The project's agent worktrees, each offered as a view.
+    worktrees: Vec<PathBuf>,
     /// Where the list came from, so a chosen file's diff is read the same way.
     source: Option<Source>,
     /// Set when the list may be stale, so it is read again; the title bar shows its line counts even while the panel is closed.
@@ -69,6 +71,7 @@ impl ChangesPanel {
             if self.listed_for != Some(tab) {
                 self.changes.clear();
                 self.totals = Totals::default();
+                self.worktrees.clear();
                 self.source = None;
             }
             self.due = false;
@@ -79,18 +82,23 @@ impl ChangesPanel {
             let receiver = in_background(move || {
                 let found = changes::list(&reading);
                 let totals = changes::totals(&reading, &found);
+                let worktrees = match &reading {
+                    Source::Git { root, .. } => changes::worktrees(root),
+                    Source::Session { .. } => Vec::new(),
+                };
                 repaint.request_repaint();
-                (found, totals)
+                (found, totals, worktrees)
             });
             self.listing = Some((tab, source, receiver));
         }
         if let Some((_, _, receiver)) = &self.listing
-            && let Ok((found, totals)) = receiver.try_recv()
+            && let Ok((found, totals, worktrees)) = receiver.try_recv()
             && let Some((listed, source, _)) = self.listing.take()
             && listed == tab
         {
             self.changes = found;
             self.totals = totals;
+            self.worktrees = worktrees;
             self.source = Some(source);
             if let Some(change) = shown_diff
                 .and_then(|path| self.changes.iter().find(|change| change.path == path))
@@ -149,29 +157,46 @@ impl ChangesPanel {
         opened
     }
 
-    /// Draws the list, under the Uncommitted / Branch switch when `branch` is Some (inside a repository), with the shown diff's row highlighted. Returns a clicked row and a newly chosen mode.
+    /// Draws the list, under the switch between views when `view` is Some (inside a repository), with the shown diff's row highlighted. Returns a clicked row and a newly chosen view.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
         font: FontId,
-        branch: Option<bool>,
+        view: Option<&View>,
         shown_diff: Option<&Path>,
-    ) -> (Option<usize>, Option<bool>) {
+    ) -> (Option<usize>, Option<View>) {
         let mut chosen = None;
-        if let Some(mut branch) = branch {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut branch, false, "Uncommitted")
+
+        if let Some(view) = view {
+            let mut picked = view.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut picked, View::Uncommitted, "Uncommitted")
                     .on_hover_text("Changes since the last commit");
-                ui.selectable_value(&mut branch, true, "Branch")
+                ui.selectable_value(&mut picked, View::Branch, "Branch")
                     .on_hover_text("Everything since this branch split from the main branch");
+
+                for worktree in &self.worktrees {
+                    let name = worktree.file_name().unwrap_or_default().to_string_lossy();
+                    ui.selectable_value(&mut picked, View::Worktree(worktree.clone()), name)
+                        .on_hover_text(
+                            "What this agent's worktree changed since it split from your checkout",
+                        );
+                }
             });
             ui.add_space(6.0);
-            chosen = Some(branch);
+
+            if self.is_gone(&picked) {
+                picked = View::Uncommitted;
+            }
+            chosen = Some(picked).filter(|picked| picked != view);
         }
-        (
-            show(ui, &self.changes, font, shown_diff),
-            chosen.filter(|mode| Some(*mode) != branch),
-        )
+
+        (show(ui, &self.changes, font, shown_diff), chosen)
+    }
+
+    /// A viewed worktree that the last listing no longer found, such as one removed after its agent's work was merged.
+    fn is_gone(&self, view: &View) -> bool {
+        matches!(view, View::Worktree(path) if self.source.is_some() && !self.worktrees.contains(path))
     }
 }
 
@@ -239,7 +264,7 @@ mod tests {
     fn git_source() -> Source {
         Source::Git {
             root: std::env::temp_dir(),
-            branch: false,
+            view: View::Uncommitted,
         }
     }
 

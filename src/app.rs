@@ -526,7 +526,7 @@ impl App {
             if tab.in_repo() {
                 Source::Git {
                     root: tab.project_root(),
-                    branch: tab.branch_changes,
+                    view: tab.changes_view.clone(),
                 }
             } else {
                 Source::Session {
@@ -552,27 +552,28 @@ impl App {
         if !self.changes.open {
             return;
         }
-        let branch = self
+        let view = self
             .tabs
             .get(&self.active)
             .filter(|tab| tab.in_repo())
-            .map(|tab| tab.branch_changes);
-        let (chosen, mode) = egui::Panel::right("changes")
+            .map(|tab| tab.changes_view.clone());
+        let (chosen, chosen_view) = egui::Panel::right("changes")
             .resizable(true)
             .default_size(SIDE_PANEL_WIDTH)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(WINDOW).inner_margin(PANEL_MARGIN))
             .show(ui, |ui| {
-                self.changes.show(ui, font, branch, shown_diff.as_deref())
+                self.changes
+                    .show(ui, font, view.as_ref(), shown_diff.as_deref())
             })
             .inner;
         if let Some(index) = chosen {
             self.changes.choose(ctx, self.active, index);
         }
-        if let Some(mode) = mode
+        if let Some(view) = chosen_view
             && let Some(tab) = self.tabs.get_mut(&self.active)
         {
-            tab.branch_changes = mode;
+            tab.changes_view = view;
             self.changes.mark_due();
         }
     }

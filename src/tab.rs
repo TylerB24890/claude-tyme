@@ -14,7 +14,7 @@ use eframe::egui;
 
 use crate::activity::{self, Activity};
 use crate::background::in_background;
-use crate::changes;
+use crate::changes::{self, View};
 use crate::claude_stats::{ClaudeStats, Usage};
 use crate::editor::merge::claude_command;
 use crate::editor::open_file::OpenFiles;
@@ -89,8 +89,7 @@ pub struct Tab {
     /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
     note: Option<String>,
     asker: String,
-    /// Whether the changes panel shows everything since the branch split from the main branch, rather than uncommitted changes.
-    pub branch_changes: bool,
+    pub changes_view: View,
     /// Where Claude works when that isn't the shell's folder, such as the worktree `claude -w` makes. The tab's project follows it until the shell prompt is back.
     claude_dir: Option<PathBuf>,
     /// A Claude command to run once the shell shows its first prompt, for a tab opened to run one.
@@ -154,7 +153,7 @@ impl Tab {
             stats: ClaudeStats::default(),
             note: None,
             asker: String::new(),
-            branch_changes: false,
+            changes_view: View::default(),
             claude_dir: None,
             pending_claude: None,
             shell_history: History::new(Vec::new()),
