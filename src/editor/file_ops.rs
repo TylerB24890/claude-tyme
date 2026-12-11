@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use objc2::ClassType;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::NSPasteboard;
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 
 /// Refuses a name that would land outside the folder it is typed in.
@@ -106,7 +106,7 @@ pub fn trash(path: &Path) -> io::Result<()> {
         .map_err(|err| io::Error::other(err.localizedDescription().to_string()))
 }
 
-/// Puts the files on the macOS clipboard, so Finder can paste them too.
+/// Puts the files on the macOS clipboard, so Finder can paste them too. Their paths go on as text as well, since egui reports ⌘V only when the clipboard holds text.
 pub fn copy_to_clipboard(paths: &[PathBuf]) {
     let urls: Vec<Retained<NSURL>> = paths.iter().map(|path| file_url(path)).collect();
     let objects: Vec<_> = urls
@@ -116,6 +116,10 @@ pub fn copy_to_clipboard(paths: &[PathBuf]) {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
     board.writeObjects(&NSArray::from_slice(&objects));
+    let text: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+    board.setString_forType(&NSString::from_str(&text.join("\n")), unsafe {
+        NSPasteboardTypeString
+    });
 }
 
 /// The files on the macOS clipboard, whether copied here or in Finder.

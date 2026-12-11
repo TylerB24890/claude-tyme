@@ -75,6 +75,8 @@ pub struct App {
     selection: Selection,
     renaming: Option<Rename>,
     naming: Option<Naming>,
+    /// Whether the file tree was pressed last, so it takes ⌘C and ⌘V. A press while a menu is open doesn't count, since the tree's own menu reaches past its panel.
+    tree_focused: bool,
     show_tree: bool,
     show_session: bool,
     trees: HashMap<PathBuf, FileTree>,
@@ -125,6 +127,7 @@ impl App {
             selection: Selection::default(),
             renaming: None,
             naming: None,
+            tree_focused: false,
             show_tree: false,
             show_session: false,
             trees: HashMap::new(),
@@ -607,6 +610,7 @@ impl App {
         if tree.receive() {
             ui.ctx().request_repaint_after(TREE_POLL);
         }
+        let in_menu = egui::Popup::is_any_open(ui.ctx());
         let panel = egui::Panel::left("file-tree")
             .resizable(true)
             .default_size(SIDE_PANEL_WIDTH)
@@ -628,6 +632,16 @@ impl App {
             panel.response.rect.y_range(),
             egui::Stroke::new(1.0, BORDER),
         );
+        let (pressed, inside) = ui.input(|i| {
+            let origin = i.pointer.press_origin();
+            (
+                i.pointer.any_pressed(),
+                origin.is_some_and(|pos| panel.response.rect.contains(pos)),
+            )
+        });
+        if pressed && !in_menu {
+            self.tree_focused = inside;
+        }
         match panel.inner {
             TreeAction::Toggle(dir) => {
                 tree.selection.click(tree.root.join(&dir));
@@ -722,10 +736,7 @@ impl App {
                 None
             }
             TreeAction::Paste(dir) => {
-                let done = file_ops::clipboard_files()
-                    .iter()
-                    .try_for_each(|file| file_ops::copy_into(file, &dir).map(|_| ()));
-                self.after_file_op(&root, done, "paste");
+                self.paste_into(&root, &dir);
                 None
             }
             TreeAction::Delete(paths) => {
@@ -741,6 +752,56 @@ impl App {
             }
             TreeAction::None => None,
         }
+    }
+
+    /// Gives ⌘C and ⌘V to the file tree. A copy with nothing selected and a paste of anything but files stay with the terminal.
+    fn tree_keys(&mut self, ctx: &egui::Context) {
+        let pasted = |event: &egui::Event| {
+            matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))
+        };
+        let (copy, paste) = ctx.input(|i| {
+            (
+                i.events.contains(&egui::Event::Copy),
+                i.events.iter().any(pasted),
+            )
+        });
+        if !copy && !paste {
+            return;
+        }
+        let Some(root) = self.tabs.get(&self.active).map(Tab::project_root) else {
+            return;
+        };
+        let Some(tree) = self.trees.get(&root) else {
+            return;
+        };
+        let selected = tree.selected();
+        let dir = match selected.first() {
+            Some(path) if path.is_dir() => path.clone(),
+            Some(path) => path.parent().unwrap_or(&tree.root).to_path_buf(),
+            None => tree.root.clone(),
+        };
+        let copy = copy && !selected.is_empty();
+        let paste = paste && !file_ops::clipboard_files().is_empty();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                egui::Event::Copy => !copy,
+                event if pasted(event) => !paste,
+                _ => true,
+            })
+        });
+        if copy {
+            file_ops::copy_to_clipboard(&selected);
+        }
+        if paste {
+            self.paste_into(&root, &dir);
+        }
+    }
+
+    fn paste_into(&mut self, root: &Path, dir: &Path) {
+        let done = file_ops::clipboard_files()
+            .iter()
+            .try_for_each(|file| file_ops::copy_into(file, dir).map(|_| ()));
+        self.after_file_op(root, done, "paste");
     }
 
     fn tabs_follow(&mut self, from: &Path, to: &Path) {
@@ -824,6 +885,9 @@ impl eframe::App for App {
         if let Some(closing) = self.closing {
             self.confirm_close(&ctx, closing);
         } else if self.renaming.is_none() && self.naming.is_none() && !self.commands.is_open() {
+            if self.show_tree && self.tree_focused {
+                self.tree_keys(&ctx);
+            }
             self.handle_shortcuts(&ctx);
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(&ctx);
