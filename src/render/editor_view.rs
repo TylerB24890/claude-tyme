@@ -1202,35 +1202,20 @@ fn paint(
             line += 1;
             continue;
         }
+
         let top = layout.line_top(line);
-        let start = rope.line_to_char(line);
-        let len = line_len(rope, line);
         let galley = line_galley(ui, file, layout, line);
         measured.push((line, galley.rows.len()));
-        let origin = egui::pos2(layout.text_left(), top);
-        let rects =
-            |columns: Range<usize>| column_rects(&galley, columns, origin, layout.row_height);
-        let point = |column: usize| {
-            origin
-                + galley
-                    .pos_from_cursor(CCursor::new(column.min(len)))
-                    .min
-                    .to_vec2()
-        };
-        let on_line = |range: &Range<usize>| {
-            range.start.saturating_sub(start)..range.end.saturating_sub(start).min(len)
+        let at = PaintedLine {
+            line,
+            start: rope.line_to_char(line),
+            len: line_len(rope, line),
+            origin: egui::pos2(layout.text_left(), top),
+            galley: &galley,
+            row_height: layout.row_height,
         };
 
-        let band_color = match diff_kind(file, line) {
-            Some(LineKind::Added) => Some(theme::DIFF_ADDED),
-            Some(LineKind::Removed) => Some(theme::DIFF_REMOVED),
-            Some(LineKind::Hunk) => Some(CURRENT_LINE),
-            Some(LineKind::Context) => None,
-            None => conflict_part(file, line)
-                .and_then(conflict_color)
-                .or((current == Some(line)).then_some(CURRENT_LINE)),
-        };
-        if let Some(color) = band_color {
+        if let Some(color) = band_color(file, line, current == Some(line)) {
             let height = galley.rows.len() as f32 * layout.row_height;
             let band = Rect::from_min_max(
                 egui::pos2(layout.gutter_right(), top),
@@ -1238,108 +1223,19 @@ fn paint(
             );
             painter.rect_filled(band, 0, color);
         }
-        for selection in file.doc.selections() {
-            let range = selection.range();
-            if range.is_empty() || range.end < start || range.start > start + len {
-                continue;
-            }
-            for rect in rects(on_line(&range)) {
-                painter.rect_filled(rect, 0, selection_color);
-            }
-            if range.end > start + len {
-                let end = point(len);
-                let newline = Rect::from_min_size(end, egui::vec2(layout.digit, layout.row_height));
-                painter.rect_filled(newline, 0, selection_color);
-            }
+        paint_selections(painter, file, layout, &at, selection_color);
+        paint_find_matches(painter, file, &at);
+        painter.galley(at.origin, galley.clone(), CODE);
+
+        paint_end_marks(painter, file, layout, &at);
+        paint_problems(painter, file, &at);
+        if let Some(pair) = brackets {
+            paint_brackets(painter, pair, &at);
         }
-        if let Some(find) = &file.find {
-            for found in find.within(start..start + len + 1) {
-                for rect in rects(on_line(found)) {
-                    painter.rect_filled(rect, 2, FIND_MATCH);
-                }
-            }
-        }
-        painter.galley(origin, galley.clone(), CODE);
-        let side = match conflict_part(file, line) {
-            Some(Part::CurrentMarker) => Some("(Current Change)"),
-            Some(Part::IncomingMarker) => Some("(Incoming Change)"),
-            _ => None,
-        };
-        if let Some(side) = side {
-            let after = point(len) + egui::vec2(layout.digit, 0.0);
-            painter.text(
-                after,
-                Align2::LEFT_TOP,
-                side,
-                layout.font.clone(),
-                STATUS_COLOR,
-            );
-        }
-        if file.folds.is_folded(line) {
-            let after = point(len) + egui::vec2(layout.digit, 0.0);
-            painter.text(
-                after,
-                Align2::LEFT_TOP,
-                "⋯",
-                layout.font.clone(),
-                STATUS_COLOR,
-            );
-        }
-        let found = diagnostics::on_line(&file.diagnostics, line);
-        for diagnostic in found {
-            let stroke = Stroke::new(1.0, severity_color(diagnostic.severity));
-            for rect in rects(marked_columns(diagnostic, &galley.job.text)) {
-                painter.hline(rect.x_range(), rect.bottom() - 1.0, stroke);
-            }
-        }
-        if let Some((open, close)) = brackets {
-            for bracket in [open, close] {
-                if (start..start + len).contains(&bracket) {
-                    let column = bracket - start;
-                    let stroke = Stroke::new(1.0, STATUS_COLOR);
-                    for rect in rects(column..column + 1) {
-                        painter.rect_stroke(rect, 2, stroke, StrokeKind::Inside);
-                    }
-                }
-            }
-        }
-        for selection in file.doc.selections() {
-            let head = selection.head;
-            if rope.char_to_line(head) != line {
-                continue;
-            }
-            let cursor = CCursor {
-                index: (head - start).min(len).into(),
-                prefer_next_row: selection.after_wrap,
-            };
-            let at = origin + galley.pos_from_cursor(cursor).min.to_vec2();
-            let caret =
-                |at: Pos2| Rect::from_min_size(at, egui::vec2(CARET_WIDTH, layout.row_height));
-            if *selection == primary && !file.composing.is_empty() {
-                let end = composing(painter, layout, &file.composing, at);
-                painter.rect_filled(caret(egui::pos2(end, at.y)), 0, TEXT);
-            } else if caret_on {
-                painter.rect_filled(caret(at), 0, TEXT);
-            }
-        }
+        paint_carets(painter, file, layout, &at, caret_on);
 
         if file.diff.is_some() {
-            let hover = ui
-                .input(|i| i.pointer.hover_pos())
-                .filter(|at| clip.contains(*at));
-            let primary = primary.range();
-            let last_selected = !primary.is_empty() && rope.char_to_line(primary.end - 1) == line;
-            if file.commenting.is_none()
-                && (last_selected || hover.is_some_and(|at| layout.line_at(at.y) == line))
-            {
-                let bubble = bubble_rect(layout, line);
-                let color = if hover.is_some_and(|at| bubble.contains(at)) {
-                    TEXT
-                } else {
-                    STATUS_COLOR
-                };
-                paint_bubble(painter, bubble, color);
-            }
+            paint_comment_bubble(ui, file, layout, line);
         }
         paint_gutter(
             ui,
@@ -1353,6 +1249,175 @@ fn paint(
         line += 1;
     }
     measured
+}
+
+/// A line being painted: its laid-out text, where it sits, and its place in the document.
+struct PaintedLine<'a> {
+    line: usize,
+    start: usize,
+    len: usize,
+    origin: Pos2,
+    galley: &'a Galley,
+    row_height: f32,
+}
+
+impl PaintedLine<'_> {
+    fn rects(&self, columns: Range<usize>) -> Vec<Rect> {
+        column_rects(self.galley, columns, self.origin, self.row_height)
+    }
+
+    fn point(&self, column: usize) -> Pos2 {
+        let cursor = CCursor::new(column.min(self.len));
+        self.origin + self.galley.pos_from_cursor(cursor).min.to_vec2()
+    }
+
+    fn columns(&self, range: &Range<usize>) -> Range<usize> {
+        range.start.saturating_sub(self.start)..range.end.saturating_sub(self.start).min(self.len)
+    }
+}
+
+fn band_color(file: &OpenFile, line: usize, current: bool) -> Option<egui::Color32> {
+    match diff_kind(file, line) {
+        Some(LineKind::Added) => Some(theme::DIFF_ADDED),
+        Some(LineKind::Removed) => Some(theme::DIFF_REMOVED),
+        Some(LineKind::Hunk) => Some(CURRENT_LINE),
+        Some(LineKind::Context) => None,
+        None => conflict_part(file, line)
+            .and_then(conflict_color)
+            .or(current.then_some(CURRENT_LINE)),
+    }
+}
+
+fn paint_selections(
+    painter: &egui::Painter,
+    file: &OpenFile,
+    layout: &Layout,
+    at: &PaintedLine,
+    color: egui::Color32,
+) {
+    let end = at.start + at.len;
+    for selection in file.doc.selections() {
+        let range = selection.range();
+        if range.is_empty() || range.end < at.start || range.start > end {
+            continue;
+        }
+
+        for rect in at.rects(at.columns(&range)) {
+            painter.rect_filled(rect, 0, color);
+        }
+        if range.end > end {
+            let size = egui::vec2(layout.digit, layout.row_height);
+            let newline = Rect::from_min_size(at.point(at.len), size);
+            painter.rect_filled(newline, 0, color);
+        }
+    }
+}
+
+fn paint_find_matches(painter: &egui::Painter, file: &OpenFile, at: &PaintedLine) {
+    let Some(find) = &file.find else {
+        return;
+    };
+    for found in find.within(at.start..at.start + at.len + 1) {
+        for rect in at.rects(at.columns(found)) {
+            painter.rect_filled(rect, 2, FIND_MATCH);
+        }
+    }
+}
+
+/// The notes drawn after a line's text: which side of a conflict it opens, and that it is folded.
+fn paint_end_marks(painter: &egui::Painter, file: &OpenFile, layout: &Layout, at: &PaintedLine) {
+    let side = match conflict_part(file, at.line) {
+        Some(Part::CurrentMarker) => Some("(Current Change)"),
+        Some(Part::IncomingMarker) => Some("(Incoming Change)"),
+        _ => None,
+    };
+    let folded = file.folds.is_folded(at.line).then_some("⋯");
+
+    let after = at.point(at.len) + egui::vec2(layout.digit, 0.0);
+    for mark in [side, folded].into_iter().flatten() {
+        painter.text(
+            after,
+            Align2::LEFT_TOP,
+            mark,
+            layout.font.clone(),
+            STATUS_COLOR,
+        );
+    }
+}
+
+fn paint_problems(painter: &egui::Painter, file: &OpenFile, at: &PaintedLine) {
+    for diagnostic in diagnostics::on_line(&file.diagnostics, at.line) {
+        let stroke = Stroke::new(1.0, severity_color(diagnostic.severity));
+        for rect in at.rects(marked_columns(diagnostic, &at.galley.job.text)) {
+            painter.hline(rect.x_range(), rect.bottom() - 1.0, stroke);
+        }
+    }
+}
+
+fn paint_brackets(painter: &egui::Painter, (open, close): (usize, usize), at: &PaintedLine) {
+    let stroke = Stroke::new(1.0, STATUS_COLOR);
+    for bracket in [open, close] {
+        if (at.start..at.start + at.len).contains(&bracket) {
+            let column = bracket - at.start;
+            for rect in at.rects(column..column + 1) {
+                painter.rect_stroke(rect, 2, stroke, StrokeKind::Inside);
+            }
+        }
+    }
+}
+
+fn paint_carets(
+    painter: &egui::Painter,
+    file: &OpenFile,
+    layout: &Layout,
+    at: &PaintedLine,
+    caret_on: bool,
+) {
+    let rope = file.doc.rope();
+    let primary = file.doc.primary();
+    let caret = |at: Pos2| Rect::from_min_size(at, egui::vec2(CARET_WIDTH, layout.row_height));
+
+    for selection in file.doc.selections() {
+        let head = selection.head;
+        if rope.char_to_line(head) != at.line {
+            continue;
+        }
+
+        let cursor = CCursor {
+            index: (head - at.start).min(at.len).into(),
+            prefer_next_row: selection.after_wrap,
+        };
+        let spot = at.origin + at.galley.pos_from_cursor(cursor).min.to_vec2();
+        if *selection == primary && !file.composing.is_empty() {
+            let end = composing(painter, layout, &file.composing, spot);
+            painter.rect_filled(caret(egui::pos2(end, spot.y)), 0, TEXT);
+        } else if caret_on {
+            painter.rect_filled(caret(spot), 0, TEXT);
+        }
+    }
+}
+
+/// In a diff, the bubble that opens a comment shows on the hovered line and on the last selected one.
+fn paint_comment_bubble(ui: &egui::Ui, file: &OpenFile, layout: &Layout, line: usize) {
+    let clip = ui.clip_rect();
+    let hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|at| clip.contains(*at));
+    let primary = file.doc.primary().range();
+    let last_selected =
+        !primary.is_empty() && file.doc.rope().char_to_line(primary.end - 1) == line;
+
+    if file.commenting.is_none()
+        && (last_selected || hover.is_some_and(|at| layout.line_at(at.y) == line))
+    {
+        let bubble = bubble_rect(layout, line);
+        let color = if hover.is_some_and(|at| bubble.contains(at)) {
+            TEXT
+        } else {
+            STATUS_COLOR
+        };
+        paint_bubble(ui.painter(), bubble, color);
+    }
 }
 
 fn conflict_part(file: &OpenFile, line: usize) -> Option<Part> {
