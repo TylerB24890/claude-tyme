@@ -42,7 +42,10 @@ cat > "$bundle/Contents/Info.plist" <<EOF
 </plist>
 EOF
 identity="Claude Tyme Local Signing"
-security find-identity -p codesigning | grep -q "\"$identity\"" || identity=-
+if ! security find-identity -p codesigning | grep -q "\"$identity\""; then
+  identity=-
+  echo "Signed ad hoc: macOS permissions reset on each build. See \"Keeping macOS permissions\" in README.md."
+fi
 codesign --force --sign "$identity" "$bundle"
 
 rm -rf "$install"

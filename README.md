@@ -38,6 +38,22 @@ scripts/bundle.sh
 
 The script builds a release binary, wraps it in an app bundle, signs it locally and replaces any copy already in `/Applications`.
 
+### Keeping macOS permissions
+
+macOS ties permissions such as Screen Recording to the app's signature. By default the script signs ad hoc, and that signature changes on every build. macOS then treats each build as a new app and asks for the permission again.
+
+To keep permissions across builds, create a signing certificate once:
+
+1. Open Keychain Access.
+2. Choose Keychain Access → Certificate Assistant → Create a Certificate.
+3. Name it `Claude Tyme Local Signing`.
+4. Set Identity Type to "Self-Signed Root" and Certificate Type to "Code Signing".
+5. Click Create.
+
+The script uses that certificate when it finds it. The first build asks if `codesign` may use the key. Choose "Always Allow". Then grant the permission one more time.
+
+The certificate only helps on your own Mac. It does not let the app pass Gatekeeper on another machine.
+
 ## The Claude Code plugin
 
 Claude Tyme learns what Claude is doing through a small plugin of hooks in `claude-plugin/`. Without it the terminal still works, but tabs won't show Claude's status and the diff panel can't track Claude's edits outside a git repo.
