@@ -87,6 +87,11 @@ impl Mode {
     }
 }
 
+/// A tool call finished by an agent other than `asker`, the one whose prompt is open, so the prompt still needs the keys.
+pub fn tool_done_elsewhere(signal: &Signal, asker: &str) -> bool {
+    matches!(signal, Signal::Claude(ClaudeSignal::ToolDone, agent) if agent != asker)
+}
+
 fn is_claude(word: &str) -> bool {
     Path::new(word)
         .file_name()
@@ -144,6 +149,14 @@ mod tests {
         let hidden = VISIBLE.next(&claude(ClaudeSignal::Permission));
         assert_eq!(hidden, HIDDEN_CLAUDE);
         assert_eq!(hidden.next(&claude(ClaudeSignal::ToolDone)), VISIBLE);
+        let done_by = |agent: &str| Signal::Claude(ClaudeSignal::ToolDone, agent.into());
+        assert!(tool_done_elsewhere(&done_by("ag1"), ""));
+        assert!(!tool_done_elsewhere(&done_by("ag1"), "ag1"));
+        assert!(!tool_done_elsewhere(&done_by(""), ""));
+        assert!(!tool_done_elsewhere(
+            &Signal::Claude(ClaudeSignal::Stop, "ag1".into()),
+            ""
+        ));
     }
 
     #[test]

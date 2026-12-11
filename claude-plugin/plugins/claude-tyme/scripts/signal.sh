@@ -41,6 +41,9 @@ case "$1" in
     preview=$(preview)
     send_tool tool-start
     ;;
+  tool-done)
+    send "tool-done;$(field agent_id)"
+    ;;
   denied)
     preview=$(preview)
     send_tool denied

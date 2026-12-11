@@ -24,7 +24,7 @@ use crate::input::completion_list::CompletionList;
 use crate::input::highlight::{Token, layout_job, load_names, tokenize};
 use crate::input::history::{History, parse_claude_history, parse_zsh_history};
 use crate::input::input_box::{BoxKind, InputBox};
-use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent};
+use crate::input::mode::{ClaudeBox, HideReason, Mode, ModeEvent, tool_done_elsewhere};
 use crate::input::routing::Shortcut;
 use crate::input::routing::{Route, route_frame, route_toggles};
 use crate::language_servers::protocol::Location;
@@ -88,6 +88,7 @@ pub struct Tab {
     stats: ClaudeStats,
     /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
     note: Option<String>,
+    asker: String,
     /// Whether the changes panel shows everything since the branch split from the main branch, rather than uncommitted changes.
     pub branch_changes: bool,
     /// Where Claude works when that isn't the shell's folder, such as the worktree `claude -w` makes. The tab's project follows it until the shell prompt is back.
@@ -152,6 +153,7 @@ impl Tab {
             activity: Activity::Idle,
             stats: ClaudeStats::default(),
             note: None,
+            asker: String::new(),
             branch_changes: false,
             claude_dir: None,
             pending_claude: None,
@@ -207,6 +209,10 @@ impl Tab {
         let mut files_changed = false;
         let mut tool_done = false;
         for signal in self.session.signals() {
+            if self.mode.waiting_on_user() && tool_done_elsewhere(&signal, &self.asker) {
+                tool_done = true;
+                continue;
+            }
             self.activity = self.activity.next(&signal);
             if let Signal::Claude(kind, detail) = &signal {
                 self.stats.apply(*kind, detail, Instant::now());
@@ -234,6 +240,12 @@ impl Tab {
                     }
                 }
                 Signal::Submitted => self.submit_pending = false,
+                Signal::Claude(ClaudeSignal::Permission | ClaudeSignal::Ask, _) => {
+                    self.asker.clear();
+                }
+                Signal::Claude(ClaudeSignal::Asked, detail) => {
+                    self.asker = detail.split(';').nth(1).unwrap_or_default().to_owned();
+                }
                 Signal::Claude(ClaudeSignal::SessionStart, dir) => {
                     self.launching = false;
                     let dir = PathBuf::from(dir);

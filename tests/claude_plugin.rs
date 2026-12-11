@@ -121,6 +121,10 @@ fn tool_and_agent_signals_carry_their_ids() {
         run_signal_with("tool-start", true, tool).0,
         sequence("tool-start;tu1;ag1;Grep;a;b")
     );
+    assert_eq!(
+        run_signal_with("tool-done", true, tool).0,
+        sequence("tool-done;ag1")
+    );
     let agent = r#"{"agent_id":"ag1","agent_type":"Explore"}"#;
     assert_eq!(
         run_signal_with("agent-start", true, agent).0,
