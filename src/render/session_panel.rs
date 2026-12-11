@@ -11,6 +11,8 @@ const CARD_MARGIN: i8 = 10;
 const CONNECTOR: f32 = 18.0;
 const SEGMENT: f32 = 6.0;
 const SEGMENT_GAP: f32 = 1.0;
+const STATUS_DOT: f32 = 8.0;
+const PIPS_WIDTH: f32 = 20.0;
 const APPEAR: Duration = Duration::from_millis(300);
 const FRAME: Duration = Duration::from_millis(33);
 
@@ -56,30 +58,52 @@ pub fn show(ui: &mut Ui, stats: Option<&ClaudeStats>, working: bool, font: &Font
 fn usage_card(ui: &mut Ui, usage: Option<&Usage>, working: bool, time: f32, font: &FontId) {
     ui.set_width(ui.available_width());
     ui.horizontal(|ui| {
-        let model = usage.map_or("Claude", |usage| usage.model.as_str());
-        ui.label(
-            RichText::new(model)
-                .font(font.clone())
-                .color(CLAUDE)
-                .strong(),
-        );
-        if let Some(effort) = usage.and_then(|usage| usage.effort.as_deref()) {
+        let model = usage
+            .map(|usage| usage.model.as_str())
+            .filter(|model| !model.is_empty())
+            .unwrap_or("Claude");
+        let effort = usage.and_then(|usage| usage.effort.as_deref());
+        let (label, color) = if working {
+            ("working", CLAUDE)
+        } else {
+            ("idle", STATUS_COLOR)
+        };
+        let width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), TEXT)
+                .size()
+                .x
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let mut trailing = width(label) + STATUS_DOT + 2.0 * gap;
+        if let Some(effort) = effort {
+            trailing += PIPS_WIDTH + width(effort) + 2.0 * gap;
+        }
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - trailing).max(0.0));
+            ui.add(
+                Label::new(
+                    RichText::new(model)
+                        .font(font.clone())
+                        .color(CLAUDE)
+                        .strong(),
+                )
+                .truncate(),
+            );
+        });
+        if let Some(effort) = effort {
             pips(ui, effort_level(effort), font);
             text(ui, effort, STATUS_COLOR, font);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (label, color) = if working {
-                ("working", CLAUDE)
-            } else {
-                ("idle", STATUS_COLOR)
-            };
             text(ui, label, color, font);
             let alpha = if working {
                 0.55 + 0.45 * (time * TAU * 0.8).sin()
             } else {
                 1.0
             };
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(STATUS_DOT, STATUS_DOT), Sense::hover());
             ui.painter()
                 .circle_filled(rect.center(), 3.5, color.gamma_multiply(alpha));
         });
@@ -357,7 +381,7 @@ fn effort_level(effort: &str) -> usize {
 
 fn pips(ui: &mut Ui, level: usize, font: &FontId) {
     let height = font.size * 0.7;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0 * 5.0, height), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(PIPS_WIDTH, height), Sense::hover());
     for pip in 0..4 {
         let pip_rect = Rect::from_min_size(
             egui::pos2(rect.left() + pip as f32 * 5.0, rect.top()),
