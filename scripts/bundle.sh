@@ -41,7 +41,9 @@ cat > "$bundle/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-codesign --force --sign - "$bundle"
+identity="Claude Tyme Local Signing"
+security find-identity -p codesigning | grep -q "\"$identity\"" || identity=-
+codesign --force --sign "$identity" "$bundle"
 
 rm -rf "$install"
 ditto "$bundle" "$install"
