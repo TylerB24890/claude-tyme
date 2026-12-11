@@ -18,6 +18,9 @@ one_line() {
 send() {
   printf '%s\n' "$(printf '%s' "$1" | tr -d '\000-\037')" >&3
 }
+send_tool() {
+  send "$1;$(ids);$(printf '%s' "$preview" | one_line)"
+}
 exec 3<>"$events"
 case "$1" in
   session-start)
@@ -32,11 +35,11 @@ case "$1" in
     preview=$(preview)
     detail=$(printf '%s' "$(field tool_name)${preview:+: $preview}" | one_line)
     send "permission${detail:+;$detail}"
-    send "asked;$(ids)"
+    send_tool asked
     ;;
   tool-start)
     preview=$(preview)
-    send "tool-start;$(ids);$(printf '%s' "$preview" | one_line)"
+    send_tool tool-start
     ;;
   denied)
     send "denied;$(ids)"

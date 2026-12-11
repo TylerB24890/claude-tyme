@@ -44,6 +44,7 @@ pub struct Check {
     pub id: String,
     pub agent: String,
     pub tool: String,
+    pub preview: String,
     pub outcome: Outcome,
     pub added: Instant,
 }
@@ -79,15 +80,17 @@ impl ClaudeStats {
             ClaudeSignal::PromptSubmit => self.agents.retain(|agent| agent.stopped.is_none()),
             ClaudeSignal::AgentStart => {
                 let (id, kind) = detail.split_once(';').unwrap_or((detail, ""));
-                self.agents.push(Agent {
-                    id: id.to_owned(),
-                    kind: kind.to_owned(),
-                    started: now,
-                    stopped: None,
-                    tool: None,
-                    preview: String::new(),
-                    tools_run: 0,
-                });
+                if !id.is_empty() {
+                    self.agents.push(Agent {
+                        id: id.to_owned(),
+                        kind: kind.to_owned(),
+                        started: now,
+                        stopped: None,
+                        tool: None,
+                        preview: String::new(),
+                        tools_run: 0,
+                    });
+                }
             }
             ClaudeSignal::Stop => {
                 for agent in self
@@ -109,13 +112,14 @@ impl ClaudeStats {
                 let (id, agent, tool, preview) = (next(), next(), next(), next());
                 if let Some(card) = self.running(&agent) {
                     card.tool = Some(tool.clone());
-                    card.preview = preview;
+                    card.preview = preview.clone();
                     card.tools_run += 1;
                 }
                 self.checks.push(Check {
                     id,
                     agent,
                     tool,
+                    preview,
                     outcome: Outcome::Allowed,
                     added: now,
                 });
@@ -152,14 +156,17 @@ impl ClaudeStats {
             .find(|agent| agent.id == id && agent.stopped.is_none())
     }
 
-    /// Some hooks carry no tool-use id; those match the newest check still allowed for the same agent and tool.
+    /// Some hooks carry no tool-use id; those match the newest check still allowed for the same agent, tool and preview.
     fn settle(&mut self, detail: &str, outcome: Outcome) {
-        let mut fields = detail.splitn(3, ';');
+        let mut fields = detail.splitn(4, ';');
         let mut next = || fields.next().unwrap_or("");
-        let (id, agent, tool) = (next(), next(), next());
+        let (id, agent, tool, preview) = (next(), next(), next(), next());
         let check = if id.is_empty() {
             self.checks.iter_mut().rev().find(|check| {
-                check.outcome == Outcome::Allowed && check.agent == agent && check.tool == tool
+                check.outcome == Outcome::Allowed
+                    && check.agent == agent
+                    && check.tool == tool
+                    && check.preview == preview
             })
         } else {
             self.checks.iter_mut().rev().find(|check| check.id == id)
@@ -242,19 +249,30 @@ mod tests {
     }
 
     #[test]
-    fn asked_without_id_matches_newest_allowed_check() {
+    fn asked_without_id_matches_newest_allowed_check_with_its_preview() {
         let stats = run(&[
             (ClaudeSignal::ToolStart, "a;;Bash;ls"),
             (ClaudeSignal::ToolStart, "b;;Bash;pwd"),
-            (ClaudeSignal::Asked, ";;Bash"),
+            (ClaudeSignal::ToolStart, "c;;Bash;ls"),
+            (ClaudeSignal::ToolStart, "d;;Bash;pwd"),
+            (ClaudeSignal::Asked, ";;Bash;ls"),
         ]);
-        assert_eq!(stats.checks[0].outcome, Outcome::Allowed);
-        assert_eq!(stats.checks[1].outcome, Outcome::Asked);
+        let outcomes: Vec<Outcome> = stats.checks.iter().map(|check| check.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [
+                Outcome::Allowed,
+                Outcome::Allowed,
+                Outcome::Asked,
+                Outcome::Allowed
+            ]
+        );
     }
 
     #[test]
     fn agent_tools_update_its_card() {
         let stats = run(&[
+            (ClaudeSignal::AgentStart, ";Plan"),
             (ClaudeSignal::AgentStart, "ag1;Explore"),
             (ClaudeSignal::ToolStart, "t;ag1;Grep;foo"),
             (ClaudeSignal::ToolStart, "u;ag1;Read;a.rs"),

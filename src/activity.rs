@@ -101,7 +101,7 @@ mod tests {
             Some(Some("Rate limit".into()))
         );
         assert_eq!(with(ClaudeSignal::ToolDone, ""), Some(None));
-        assert_eq!(with(ClaudeSignal::Asked, ";;Bash"), None);
+        assert_eq!(with(ClaudeSignal::Asked, ";;Bash;ls"), None);
         assert_eq!(with(ClaudeSignal::Status, ""), None);
         assert_eq!(note(&Signal::Submitted), None);
     }

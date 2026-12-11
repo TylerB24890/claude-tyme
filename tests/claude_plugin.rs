@@ -63,7 +63,7 @@ fn sequence(body: &str) -> String {
 fn signal_writes_the_event_inside_claude_tyme() {
     let (written, success) = run_signal("permission", true);
     assert!(success);
-    assert_eq!(written, "permission\nasked;;;\n");
+    assert_eq!(written, "permission\nasked;;;;\n");
 }
 
 #[test]
@@ -79,12 +79,12 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     let bash = r#"{"tool_name":"Bash","tool_input":{"command":"npm test"}}"#;
     assert_eq!(
         run_signal_with("permission", true, bash).0,
-        "permission;Bash: npm test\nasked;;;Bash\n"
+        "permission;Bash: npm test\nasked;;;Bash;npm test\n"
     );
     let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/p/a \"b\".rs"}}"#;
     assert_eq!(
         run_signal_with("permission", true, edit).0,
-        "permission;Edit: /p/a \"b\".rs\nasked;;;Edit\n"
+        "permission;Edit: /p/a \"b\".rs\nasked;;;Edit;/p/a \"b\".rs\n"
     );
     let long = format!(
         r#"{{"tool_name":"Bash","tool_input":{{"command":"echo one\n{}"}}}}"#,
@@ -93,8 +93,9 @@ fn a_permission_signal_names_the_tool_and_what_it_runs() {
     assert_eq!(
         run_signal_with("permission", true, &long).0,
         format!(
-            "permission;Bash: echo one {}\nasked;;;Bash\n",
-            "x".repeat(65)
+            "permission;Bash: echo one {}\nasked;;;Bash;echo one {}\n",
+            "x".repeat(65),
+            "x".repeat(71)
         )
     );
 }
