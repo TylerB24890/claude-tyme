@@ -1,8 +1,8 @@
 #!/bin/sh
 input=$(cat)
 if [ -n "$CLAUDE_TYME_DIR" ] && [ -p "$CLAUDE_TYME_DIR/claude-events" ]; then
-  printf '%s' "$input" > "$CLAUDE_TYME_DIR/status.json.tmp" &&
-    mv -f "$CLAUDE_TYME_DIR/status.json.tmp" "$CLAUDE_TYME_DIR/status.json" &&
+  printf '%s' "$input" > "$CLAUDE_TYME_DIR/status.json.$$" &&
+    mv -f "$CLAUDE_TYME_DIR/status.json.$$" "$CLAUDE_TYME_DIR/status.json" &&
     { exec 3<>"$CLAUDE_TYME_DIR/claude-events"; printf 'status\n' >&3; exec 3>&-; }
 fi
 project=$(printf '%s' "$input" | plutil -extract workspace.project_dir raw -o - - 2>/dev/null)
