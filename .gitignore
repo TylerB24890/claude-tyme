@@ -18,3 +18,5 @@ dist
 .worktrees/
 .superpowers
 docs/superpowers
+claude-mod/tsconfig.json
+claude-mod/.claude-plugin/types/

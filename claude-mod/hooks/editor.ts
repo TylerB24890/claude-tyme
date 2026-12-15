@@ -31,7 +31,7 @@ export function registerEditor(on: On) {
     return next(e)
   })
 
-  on('tool.run', { tool: 'mcp__claude-tyme-mod__show_in_editor' }, async ($, e) => {
+  on('tool.run', { tool: 'mcp__tyme-term__show_in_editor' }, async ($, e) => {
     const events = await eventsFifo($)
     if (events === undefined) {
       return { deny: 'Claude Tyme is not running this session.' }
