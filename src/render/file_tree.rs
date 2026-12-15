@@ -38,6 +38,7 @@ pub enum TreeAction {
     None,
     Toggle(PathBuf),
     Open(PathBuf, bool),
+    OpenInPopOut(PathBuf),
     Select(PathBuf),
     SelectToggle(PathBuf),
     SelectTo(PathBuf),
@@ -430,6 +431,12 @@ fn row_menu(
     } else {
         path.parent().unwrap_or(path)
     };
+    if single && !node.is_dir {
+        if ui.button("Open in Popout Editor").clicked() {
+            *action = TreeAction::OpenInPopOut(node.path.clone());
+        }
+        ui.separator();
+    }
     if single {
         folder_items(ui, dir, action);
         ui.separator();

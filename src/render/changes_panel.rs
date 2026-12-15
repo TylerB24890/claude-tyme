@@ -27,6 +27,7 @@ type Listed = (Vec<Change>, Totals, Vec<PathBuf>);
 pub enum Picked {
     Diff(usize),
     Open(PathBuf),
+    OpenInPopOut(PathBuf),
 }
 
 /// The changed files for the active tab, read from git off the UI thread.
@@ -257,6 +258,12 @@ fn show(
                         .clicked()
                     {
                         picked = Some(Picked::Open(change.path.clone()));
+                    }
+                    if ui
+                        .add_enabled(exists, egui::Button::new("Open in Popout Editor"))
+                        .clicked()
+                    {
+                        picked = Some(Picked::OpenInPopOut(change.path.clone()));
                     }
                 });
             }

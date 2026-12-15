@@ -56,6 +56,7 @@ pub enum Shortcut {
     RenameSymbol,
     QuickFix,
     FormatDocument,
+    TogglePopOut,
 }
 
 pub struct Frame {

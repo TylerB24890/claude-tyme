@@ -56,6 +56,14 @@ const GRID_MARGIN: i8 = 12;
 const TREE_POLL: Duration = Duration::from_millis(50);
 const OPEN_ERROR_SHOWN: Duration = Duration::from_secs(5);
 
+/// How a file chosen in a side panel is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum OpenIn {
+    Preview,
+    Editor,
+    PopOut,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Closing {
     Tab(TabId),
@@ -225,7 +233,7 @@ impl App {
         }
     }
 
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+    fn take_shortcuts(ctx: &egui::Context) -> Vec<Shortcut> {
         let mut shortcuts = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {
@@ -244,12 +252,11 @@ impl App {
                 _ => true,
             })
         });
-        for found in shortcuts {
-            self.apply_shortcut(ctx, found);
-        }
+        shortcuts
     }
 
-    fn apply_shortcut(&mut self, ctx: &egui::Context, found: Shortcut) {
+    /// Saving, closing and editor actions go to `target`, the tab whose window has the keyboard.
+    fn apply_shortcut(&mut self, ctx: &egui::Context, target: TabId, found: Shortcut) {
         match found {
             Shortcut::NewTab => self.new_tab(ctx, self.active_dir(), Place::AfterTab(self.active)),
             Shortcut::SwitchTo(n) => {
@@ -260,16 +267,16 @@ impl App {
             Shortcut::CloseTab => {
                 let shown = self
                     .tabs
-                    .get(&self.active)
+                    .get(&target)
                     .filter(|tab| tab.pane_focused())
                     .map(|tab| tab.files().shown);
                 match shown {
-                    Some(index) => self.request_close_file(self.active, index),
-                    None => self.request_close(ctx, self.active),
+                    Some(index) => self.request_close_file(target, index),
+                    None => self.request_close(ctx, target),
                 }
             }
             Shortcut::Save => {
-                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                if let Some(tab) = self.tabs.get_mut(&target) {
                     tab.save_shown(ctx);
                     self.changes.mark_due();
                 }
@@ -304,11 +311,18 @@ impl App {
             | Shortcut::RenameSymbol
             | Shortcut::QuickFix
             | Shortcut::FormatDocument => {
-                if let Some(tab) = self.tabs.get_mut(&self.active) {
+                if let Some(tab) = self.tabs.get_mut(&target) {
                     tab.editor_action(found);
                 }
             }
             Shortcut::ToggleServers => self.server_panel.open = !self.server_panel.open,
+            Shortcut::TogglePopOut => {
+                if let Some(tab) = self.tabs.get_mut(&target)
+                    && !tab.files().files.is_empty()
+                {
+                    tab.set_popped_out(!tab.popped_out());
+                }
+            }
             Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -375,7 +389,11 @@ impl App {
     }
 
     fn open_path(&mut self, path: PathBuf, preview: bool) -> Option<PathBuf> {
-        let tab = self.tabs.get_mut(&self.active)?;
+        self.open_path_in(self.active, path, preview)
+    }
+
+    fn open_path_in(&mut self, id: TabId, path: PathBuf, preview: bool) -> Option<PathBuf> {
+        let tab = self.tabs.get_mut(&id)?;
         let resolved = std::fs::canonicalize(&path).and_then(|full| {
             let cwd = std::fs::canonicalize(tab.cwd())?;
             let label = completion::relative(&full, &cwd);
@@ -398,6 +416,15 @@ impl App {
                 self.open_error = Some((text, Instant::now()));
                 None
             }
+        }
+    }
+
+    fn open_from_panel(&mut self, path: PathBuf, how: OpenIn) {
+        if self.open_path(path, how == OpenIn::Preview).is_some()
+            && how == OpenIn::PopOut
+            && let Some(tab) = self.tabs.get_mut(&self.active)
+        {
+            tab.set_popped_out(true);
         }
     }
 
@@ -569,9 +596,8 @@ impl App {
             .inner;
         match chosen {
             Some(Picked::Diff(index)) => self.changes.choose(ctx, self.active, index),
-            Some(Picked::Open(path)) => {
-                self.open_path(path, false);
-            }
+            Some(Picked::Open(path)) => self.open_from_panel(path, OpenIn::Editor),
+            Some(Picked::OpenInPopOut(path)) => self.open_from_panel(path, OpenIn::PopOut),
             None => {}
         }
         if let Some(view) = chosen_view
@@ -582,8 +608,8 @@ impl App {
         }
     }
 
-    /// Draws the project's file tree beside the terminal. Returns a file to open and whether as a preview.
-    fn show_tree(&mut self, ui: &mut egui::Ui, font: egui::FontId) -> Option<(PathBuf, bool)> {
+    /// Draws the project's file tree beside the terminal. Returns a file to open and how to show it.
+    fn show_tree(&mut self, ui: &mut egui::Ui, font: egui::FontId) -> Option<(PathBuf, OpenIn)> {
         let tab = self.tabs.get(&self.active)?;
         let root = tab.project_root();
         let in_repo = tab.in_repo();
@@ -659,7 +685,16 @@ impl App {
                 self.commands.close();
                 let path = tree.root.join(path);
                 tree.selection.click(path.clone());
-                Some((path, preview))
+                let how = if preview {
+                    OpenIn::Preview
+                } else {
+                    OpenIn::Editor
+                };
+                Some((path, how))
+            }
+            TreeAction::OpenInPopOut(path) => {
+                self.commands.close();
+                Some((tree.root.join(path), OpenIn::PopOut))
             }
             TreeAction::Select(path) => {
                 tree.selection.click(path);
@@ -709,7 +744,7 @@ impl App {
                 let done =
                     file_ops::check_name(&name).and_then(|()| file_ops::create(&path, folder));
                 (self.after_file_op(&root, done, &format!("create {name}")) && !folder)
-                    .then_some((path, false))
+                    .then_some((path, OpenIn::Editor))
             }
             TreeAction::Rename(from, name) => {
                 let to = from.with_file_name(&name);
@@ -862,7 +897,9 @@ impl App {
             if self.show_tree && self.tree_focused {
                 self.tree_keys(ctx);
             }
-            self.handle_shortcuts(ctx);
+            for found in Self::take_shortcuts(ctx) {
+                self.apply_shortcut(ctx, self.active, found);
+            }
             if let Some(tab) = self.tabs.get_mut(&self.active) {
                 tab.route_input(ctx);
             }
@@ -910,8 +947,8 @@ impl App {
             .inner;
 
         match chosen {
-            Some(Chosen::Open) => self.apply_shortcut(ctx, Shortcut::OpenPalette),
-            Some(Chosen::Action(action)) => self.apply_shortcut(ctx, action),
+            Some(Chosen::Open) => self.apply_shortcut(ctx, self.active, Shortcut::OpenPalette),
+            Some(Chosen::Action(action)) => self.apply_shortcut(ctx, self.active, action),
             Some(Chosen::File(path)) => {
                 if let Some(full) = self.open_path(self.active_dir().join(path), true) {
                     self.show_tree = true;
@@ -1053,7 +1090,7 @@ impl App {
                 tab.set_pane_focused(false);
             }
 
-            if !tab.files().files.is_empty() {
+            if !tab.files().files.is_empty() && !tab.popped_out() {
                 egui::Panel::right("file-pane")
                     .resizable(true)
                     .default_size(ui.available_width() / 2.0)
@@ -1080,6 +1117,68 @@ impl App {
         if let Some(location) = goto
             && self.open_path(location.path, false).is_some()
             && let Some(tab) = self.tabs.get_mut(&self.active)
+            && let Some(file) = tab.files_mut().shown_mut()
+        {
+            file.go_to(location.line, location.column);
+        }
+    }
+
+    /// Draws each popped-out editor in its own window, which stays with the tab that opened it.
+    fn show_popouts(&mut self, ctx: &egui::Context, fonts: &TermFonts) {
+        let popped: Vec<(TabId, String)> = self
+            .tabs
+            .iter()
+            .filter(|(_, tab)| tab.popped_out())
+            .map(|(id, tab)| (*id, name_of(&tab.project_root())))
+            .collect();
+        for (id, name) in popped {
+            let builder = egui::ViewportBuilder::default()
+                .with_title(format!("{name} — {APP_NAME}"))
+                .with_inner_size([900.0, 800.0]);
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of(("popout", id.0)),
+                builder,
+                |ui, _| self.show_popout(ui, id, fonts),
+            );
+        }
+    }
+
+    /// The window's keys and focus belong to its tab. Closing the window, or the tab's last file, docks the editor again.
+    fn show_popout(&mut self, ui: &mut egui::Ui, id: TabId, fonts: &TermFonts) {
+        let ctx = ui.ctx().clone();
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        if ctx.input(|i| i.viewport().close_requested()) || tab.files().files.is_empty() {
+            tab.set_popped_out(false);
+            return;
+        }
+        let focused = ctx.input(|i| i.focused);
+        tab.set_pane_focused(focused);
+
+        if focused && self.closing.is_none() {
+            for found in Self::take_shortcuts(&ctx) {
+                self.apply_shortcut(&ctx, id, found);
+            }
+        }
+
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        let frame = egui::Frame::NONE.fill(BACKGROUND).inner_margin(GRID_MARGIN);
+        let close = egui::CentralPanel::default()
+            .frame(frame)
+            .show(ui, |ui| tab.show_pane(ui, fonts))
+            .inner;
+        let shown = tab.files().shown;
+        let goto = tab.take_goto();
+
+        if close {
+            self.request_close_file(id, shown);
+        }
+        if let Some(location) = goto
+            && self.open_path_in(id, location.path, false).is_some()
+            && let Some(tab) = self.tabs.get_mut(&id)
             && let Some(file) = tab.files_mut().shown_mut()
         {
             file.go_to(location.line, location.column);
@@ -1161,7 +1260,7 @@ impl eframe::App for App {
         self.menu
             .set_in_repo(self.tabs.get(&self.active).is_some_and(Tab::in_repo));
         for found in self.menu.shortcuts() {
-            self.apply_shortcut(&ctx, found);
+            self.apply_shortcut(&ctx, self.active, found);
         }
         self.update_tabs(&ctx);
         self.keep_awake.set(self.tabs.values().any(Tab::busy));
@@ -1183,8 +1282,8 @@ impl eframe::App for App {
         } else {
             None
         };
-        if let Some((path, preview)) = tree_open {
-            self.open_path(path, preview);
+        if let Some((path, how)) = tree_open {
+            self.open_from_panel(path, how);
         }
         self.show_changes(&ctx, ui, panel_font.clone());
         if self.show_session {
@@ -1193,5 +1292,6 @@ impl eframe::App for App {
 
         self.expire_open_error(&ctx);
         self.show_main(&ctx, ui, &fonts);
+        self.show_popouts(&ctx, &fonts);
     }
 }

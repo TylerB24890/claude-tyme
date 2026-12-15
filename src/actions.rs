@@ -51,6 +51,7 @@ pub const ACTIONS: &[Action] = &[
     action(Shortcut::ToggleChanges, "Toggle Changed Files", "⇧⌘E"),
     action(Shortcut::ToggleSession, "Toggle Session Panel", "⇧⌘A"),
     action(Shortcut::ToggleServers, "Language Servers", ""),
+    file_action(Shortcut::TogglePopOut, "Toggle Popout Editor", ""),
     file_action(Shortcut::Save, "Save", "⌘S"),
     file_action(Shortcut::Find, "Find", "⌘F"),
     file_action(Shortcut::GoToDefinition, "Go to Definition", "F12"),
@@ -152,6 +153,7 @@ mod tests {
             Shortcut::ToggleChanges,
             Shortcut::ToggleSession,
             Shortcut::ToggleServers,
+            Shortcut::TogglePopOut,
         ] {
             assert!(!label(shortcut).is_empty());
         }

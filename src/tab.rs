@@ -594,6 +594,14 @@ impl Tab {
         self.pane.focused = focused;
     }
 
+    pub fn popped_out(&self) -> bool {
+        self.pane.popped_out
+    }
+
+    pub fn set_popped_out(&mut self, popped_out: bool) {
+        self.pane.popped_out = popped_out;
+    }
+
     pub fn row(&self) -> TabRow {
         let root = self.repo.as_ref().map(|repo| repo.root.as_path());
         TabRow {

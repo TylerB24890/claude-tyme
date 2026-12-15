@@ -19,7 +19,7 @@ use crate::editor::open_file::{Notice, OpenFile, OpenFiles, SaveOutcome, apply_t
 use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
-use crate::render::file_pane::{self, PaneAction};
+use crate::render::file_pane::{self, Header, PaneAction};
 use crate::render::theme::{self, ACCENT, BACKGROUND, CODE, ERROR, STATUS_COLOR};
 use crate::trust::Trust;
 
@@ -68,6 +68,8 @@ pub enum PaneRequest {
 pub struct Pane {
     pub files: OpenFiles,
     pub focused: bool,
+    /// Shown in its own window instead of beside the terminal.
+    pub popped_out: bool,
     markdown: Option<CommonMarkCache>,
     merges: usize,
     claude_merges: Vec<ClaudeMerge>,
@@ -128,7 +130,10 @@ impl Pane {
             self.markdown.get_or_insert_default(),
             font,
             self.focused && !self.reviewing,
-            comments,
+            Header {
+                comments,
+                popped_out: self.popped_out,
+            },
         );
         if file.dirty() {
             file.preview = false;
@@ -183,6 +188,7 @@ impl Pane {
                 }
             }
             PaneAction::Close => return PaneRequest::Close,
+            PaneAction::TogglePopOut => self.popped_out = !self.popped_out,
             PaneAction::None => {}
         }
         PaneRequest::None
