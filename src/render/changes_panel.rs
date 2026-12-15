@@ -23,6 +23,12 @@ pub struct Opened {
 
 type Listed = (Vec<Change>, Totals, Vec<PathBuf>);
 
+/// What a row in the list asked for.
+pub enum Picked {
+    Diff(usize),
+    Open(PathBuf),
+}
+
 /// The changed files for the active tab, read from git off the UI thread.
 #[derive(Default)]
 pub struct ChangesPanel {
@@ -157,14 +163,14 @@ impl ChangesPanel {
         opened
     }
 
-    /// Draws the list, under the switch between views when `view` is Some (inside a repository), with the shown diff's row highlighted. Returns a clicked row and a newly chosen view.
+    /// Draws the list, under the switch between views when `view` is Some (inside a repository), with the shown diff's row highlighted. Returns what a row asked for and a newly chosen view.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
         font: FontId,
         view: Option<&View>,
         shown_diff: Option<&Path>,
-    ) -> (Option<usize>, Option<View>) {
+    ) -> (Option<Picked>, Option<View>) {
         let mut chosen = None;
 
         if let Some(view) = view {
@@ -206,13 +212,13 @@ fn show(
     changes: &[Change],
     font: FontId,
     shown_diff: Option<&Path>,
-) -> Option<usize> {
+) -> Option<Picked> {
     ui.set_min_width(ui.available_width());
     if changes.is_empty() {
         ui.label(RichText::new("No changes").font(font).color(STATUS_COLOR));
         return None;
     }
-    let mut clicked = None;
+    let mut picked = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -239,11 +245,23 @@ fn show(
                     });
                 });
                 if response.clicked() {
-                    clicked = Some(index);
+                    picked = Some(Picked::Diff(index));
                 }
+                response.context_menu(|ui| {
+                    if ui.button("View Changes").clicked() {
+                        picked = Some(Picked::Diff(index));
+                    }
+                    let exists = change.status != Status::Deleted;
+                    if ui
+                        .add_enabled(exists, egui::Button::new("Open in Editor"))
+                        .clicked()
+                    {
+                        picked = Some(Picked::Open(change.path.clone()));
+                    }
+                });
             }
         });
-    clicked
+    picked
 }
 
 pub fn status_mark(status: Status) -> (&'static str, egui::Color32) {

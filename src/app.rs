@@ -15,7 +15,7 @@ use crate::keep_awake::KeepAwake;
 use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
-use crate::render::changes_panel::ChangesPanel;
+use crate::render::changes_panel::{ChangesPanel, Picked};
 use crate::render::command_palette::{Chosen, CommandPalette};
 use crate::render::file_tree::{self, Naming, Target, TreeAction};
 use crate::render::fonts::{self, TermFonts};
@@ -567,8 +567,12 @@ impl App {
                     .show(ui, font, view.as_ref(), shown_diff.as_deref())
             })
             .inner;
-        if let Some(index) = chosen {
-            self.changes.choose(ctx, self.active, index);
+        match chosen {
+            Some(Picked::Diff(index)) => self.changes.choose(ctx, self.active, index),
+            Some(Picked::Open(path)) => {
+                self.open_path(path, false);
+            }
+            None => {}
         }
         if let Some(view) = chosen_view
             && let Some(tab) = self.tabs.get_mut(&self.active)
