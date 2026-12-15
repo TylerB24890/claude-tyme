@@ -2,6 +2,7 @@
 [ -n "$CLAUDE_TYME" ] || exit 0
 events="$CLAUDE_TYME_DIR/claude-events"
 [ -p "$events" ] || exit 0
+[ -e "$CLAUDE_TYME_DIR/mod-loaded" ] && exit 0
 input=$(cat)
 field() {
   printf '%s' "$input" | plutil -extract "$1" raw -o - - 2>/dev/null

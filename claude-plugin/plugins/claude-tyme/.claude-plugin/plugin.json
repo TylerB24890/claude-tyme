@@ -1,6 +1,6 @@
 {
   "name": "claude-tyme",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Tells claude-tyme when Claude is waiting for a prompt or asking a question.",
   "author": {
     "name": "Tyler Bailey",

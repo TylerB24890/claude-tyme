@@ -91,6 +91,7 @@ pub struct Tab {
     /// What Claude is waiting for, or why its last turn failed, shown in the tab's row.
     note: Option<String>,
     asker: String,
+    asked_call: String,
     pub changes_view: View,
     /// Where Claude works when that isn't the shell's folder, such as the worktree `claude -w` makes. The tab's project follows it until the shell prompt is back.
     claude_dir: Option<PathBuf>,
@@ -156,6 +157,7 @@ impl Tab {
             stats: ClaudeStats::default(),
             note: None,
             asker: String::new(),
+            asked_call: String::new(),
             changes_view: View::default(),
             claude_dir: None,
             pending_claude: None,
@@ -212,7 +214,9 @@ impl Tab {
         let mut files_changed = false;
         let mut tool_done = false;
         for signal in self.session.signals() {
-            if self.mode.waiting_on_user() && tool_done_elsewhere(&signal, &self.asker) {
+            if self.mode.waiting_on_user()
+                && tool_done_elsewhere(&signal, &self.asker, &self.asked_call)
+            {
                 tool_done = true;
                 continue;
             }
@@ -246,13 +250,16 @@ impl Tab {
                 Signal::Open(path, line) => tab_events.push(TabEvent::Open(path.clone(), *line)),
                 Signal::Claude(ClaudeSignal::Permission | ClaudeSignal::Ask, _) => {
                     self.asker.clear();
+                    self.asked_call.clear();
                 }
                 Signal::Claude(ClaudeSignal::PromptSubmit, _) => self.claude_suggestion = None,
                 Signal::Claude(ClaudeSignal::Suggest, text) => {
                     self.claude_suggestion = Some(text.clone()).filter(|text| !text.is_empty());
                 }
                 Signal::Claude(ClaudeSignal::Asked, detail) => {
-                    self.asker = detail.split(';').nth(1).unwrap_or_default().to_owned();
+                    let mut fields = detail.split(';');
+                    self.asked_call = fields.next().unwrap_or_default().to_owned();
+                    self.asker = fields.next().unwrap_or_default().to_owned();
                 }
                 Signal::Claude(ClaudeSignal::SessionStart, dir) => {
                     self.launching = false;

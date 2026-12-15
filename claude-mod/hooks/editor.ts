@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
 import { eventsFifo, send } from './send'
 
 const TOOL = 'show_in_editor'
@@ -9,28 +9,28 @@ Use it whenever you point the user at a specific place in the code: where a bug 
 
 The file opens in front without taking the keyboard from the user. Pass a path relative to the working directory or an absolute one.`
 
-export function registerEditor(on: On) {
-  on('session.start', async ($, e, next) => {
-    const events = await eventsFifo($)
-    if (events !== undefined) {
-      await $.tool.register({
-        name: TOOL,
-        description: DESCRIPTION,
-        isDeferred: false,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', description: 'The file to show.' },
-            line: { type: 'integer', minimum: 1, description: 'The line to show, counted from 1. Defaults to 1.' },
-          },
-          required: ['path'],
-        },
-      })
-    }
+/** Offered only inside Claude Tyme, where something reads the events FIFO. */
+export async function registerEditorTool($: EngineInterface, events: string | undefined) {
+  if (events === undefined) {
+    return
+  }
 
-    return next(e)
+  await $.tool.register({
+    name: TOOL,
+    description: DESCRIPTION,
+    isDeferred: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'The file to show.' },
+        line: { type: 'integer', minimum: 1, description: 'The line to show, counted from 1. Defaults to 1.' },
+      },
+      required: ['path'],
+    },
   })
+}
 
+export function registerEditor(on: On) {
   on('tool.run', { tool: 'mcp__tyme-term__show_in_editor' }, async ($, e) => {
     const events = await eventsFifo($)
     if (events === undefined) {

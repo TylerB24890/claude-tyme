@@ -54,18 +54,20 @@ The script uses that certificate when it finds it. The first build asks if `code
 
 The certificate only helps on your own Mac. It does not let the app pass Gatekeeper on another machine.
 
-## The Claude Code plugin
+## How Claude Tyme hears from Claude Code
 
-Claude Tyme learns what Claude is doing through a small plugin of hooks in `claude-plugin/`. Without it the terminal still works, but tabs won't show Claude's status and the diff panel can't track Claude's edits outside a git repo.
+Claude Tyme learns what Claude is doing through a Claude Code mod in `claude-mod/`. The app ships the mod itself: it writes the mod to its Application Support folder and loads it in every tab through `CLAUDE_CODE_PLUGIN_DIRS`. There is nothing to install. The mod also lets Claude open a file in the editor, and puts Claude's suggested next prompt in the input box.
 
-Install it from inside Claude Code:
+Claude Code builds without mods can't load it. For those, install the older plugin of hooks in `claude-plugin/` from inside Claude Code:
 
 ```
 /plugin marketplace add /path/to/this/repo/claude-plugin
 /plugin install claude-tyme@claude-tyme
 ```
 
-Claude Code runs hooks from a cached copy of the plugin. If you change anything in `claude-plugin/`, bump the version in its `plugin.json` and update the plugin, or Claude Code keeps running the old copy.
+When the mod loads, it leaves a marker in the tab's session folder, and the plugin stays quiet. Without either, the terminal still works, but tabs won't show Claude's status and the diff panel can't track Claude's edits outside a git repo.
+
+Claude Code runs the plugin's hooks from a cached copy. If you change anything in `claude-plugin/`, bump the version in its `plugin.json` and update the plugin, or Claude Code keeps running the old copy.
 
 ## Development
 

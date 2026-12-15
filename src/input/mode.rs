@@ -87,9 +87,18 @@ impl Mode {
     }
 }
 
-/// A tool call finished by an agent other than `asker`, the one whose prompt is open, so the prompt still needs the keys.
-pub fn tool_done_elsewhere(signal: &Signal, asker: &str) -> bool {
-    matches!(signal, Signal::Claude(ClaudeSignal::ToolDone, agent) if agent != asker)
+/// A tool call other than the one whose prompt is open finished, so the prompt still needs the keys. The shell plugin's lines carry no call id, so there only the agent tells them apart.
+pub fn tool_done_elsewhere(signal: &Signal, asker: &str, asked_call: &str) -> bool {
+    let Signal::Claude(ClaudeSignal::ToolDone, detail) = signal else {
+        return false;
+    };
+
+    let (agent, call) = detail.split_once(';').unwrap_or((detail, ""));
+    if call.is_empty() || asked_call.is_empty() {
+        agent != asker
+    } else {
+        call != asked_call
+    }
 }
 
 fn is_claude(word: &str) -> bool {
@@ -150,13 +159,16 @@ mod tests {
         assert_eq!(hidden, HIDDEN_CLAUDE);
         assert_eq!(hidden.next(&claude(ClaudeSignal::ToolDone)), VISIBLE);
         let done_by = |agent: &str| Signal::Claude(ClaudeSignal::ToolDone, agent.into());
-        assert!(tool_done_elsewhere(&done_by("ag1"), ""));
-        assert!(!tool_done_elsewhere(&done_by("ag1"), "ag1"));
-        assert!(!tool_done_elsewhere(&done_by(""), ""));
+        assert!(tool_done_elsewhere(&done_by("ag1"), "", ""));
+        assert!(!tool_done_elsewhere(&done_by("ag1"), "ag1", ""));
+        assert!(!tool_done_elsewhere(&done_by(""), "", ""));
         assert!(!tool_done_elsewhere(
             &Signal::Claude(ClaudeSignal::Stop, "ag1".into()),
+            "",
             ""
         ));
+        assert!(tool_done_elsewhere(&done_by(";tu2"), "", "tu1"));
+        assert!(!tool_done_elsewhere(&done_by(";tu1"), "", "tu1"));
     }
 
     #[test]

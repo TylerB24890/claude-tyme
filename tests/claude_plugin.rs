@@ -271,6 +271,16 @@ fn baseline_records_a_new_file_as_created() {
 }
 
 #[test]
+fn baseline_leaves_the_copy_to_the_mod_once_it_has_loaded() {
+    let scratch = Scratch::new();
+    let file = scratch.work().join("a.txt");
+    fs::write(&file, "one").unwrap();
+    fs::write(scratch.session().join("mod-loaded"), "").unwrap();
+    run_baseline(&file, Some(&scratch.session()));
+    assert!(!baseline_of(&scratch.session(), &file).exists());
+}
+
+#[test]
 fn baseline_skips_files_in_a_git_repo() {
     let scratch = Scratch::new();
     let status = Command::new("git")

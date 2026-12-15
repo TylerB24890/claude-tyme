@@ -1,5 +1,6 @@
 #!/bin/sh
 [ -n "$CLAUDE_TYME_DIR" ] || exit 0
+[ -e "$CLAUDE_TYME_DIR/mod-loaded" ] && exit 0
 path=$(plutil -extract tool_input.file_path raw -o - - 2>/dev/null) || exit 0
 case "$path" in
   */..|*/../*) exit 0 ;;

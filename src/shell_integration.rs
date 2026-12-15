@@ -14,7 +14,7 @@ pub const SUBMIT_KEY: &[u8] = b"\x1b[9999~";
 const ZSHENV: &str = include_str!("../shell/zshenv");
 const INTEGRATION: &str = include_str!("../shell/integration.zsh");
 const STATUS: &str = include_str!("../shell/status.sh");
-const MOD_FILES: [(&str, &str); 6] = [
+const MOD_FILES: [(&str, &str); 7] = [
     (
         ".claude-plugin/plugin.json",
         include_str!("../claude-mod/.claude-plugin/plugin.json"),
@@ -36,6 +36,10 @@ const MOD_FILES: [(&str, &str); 6] = [
         include_str!("../claude-mod/hooks/editor.ts"),
     ),
     ("hooks/send.ts", include_str!("../claude-mod/hooks/send.ts")),
+    (
+        "hooks/signals.ts",
+        include_str!("../claude-mod/hooks/signals.ts"),
+    ),
 ];
 
 static SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
