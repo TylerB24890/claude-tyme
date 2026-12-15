@@ -12,9 +12,9 @@ use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Pty};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 
 use crate::terminal::signals::{Signal, SignalScanner, parse_claude_event};
 
@@ -163,6 +163,32 @@ impl Session {
 
     pub fn resize(&mut self, size: GridSize) {
         self.emulator.lock().term.resize(size);
+        self.pty.on_resize(size.into());
+    }
+
+    /// Claude repaints every visible row after a resize but never clears scrollback, so reflowing the rows it is about to repaint leaves a stale copy in history.
+    /// The screen is blanked first, and rows the resize pulls down from history are scrolled back up, so only Claude's repaint lands on screen.
+    pub fn resize_for_repaint(&mut self, size: GridSize) {
+        let mut emulator = self.emulator.lock();
+        let term = &mut emulator.term;
+
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            term.resize(size);
+        } else {
+            term.goto(0, 0);
+            term.clear_screen(ClearMode::Below);
+            term.resize(size);
+
+            let pulled = (0..term.screen_lines())
+                .rev()
+                .find(|&line| !term.grid()[Line(line as i32)].is_clear());
+            if let Some(last) = pulled {
+                term.scroll_up(last + 1);
+                term.goto(0, 0);
+            }
+        }
+
+        drop(emulator);
         self.pty.on_resize(size.into());
     }
 

@@ -540,7 +540,8 @@ impl Tab {
     }
 
     pub fn fit(&mut self, size: GridSize) {
-        self.grid.fit(&mut self.session, size);
+        self.grid
+            .fit(&mut self.session, size, self.mode.is_claude());
     }
 
     pub fn close(self) -> JoinHandle<()> {

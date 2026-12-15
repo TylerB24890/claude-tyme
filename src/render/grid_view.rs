@@ -70,9 +70,13 @@ impl GridView {
         self.size
     }
 
-    pub fn fit(&mut self, session: &mut Session, size: GridSize) {
+    pub fn fit(&mut self, session: &mut Session, size: GridSize, repaints: bool) {
         if self.size != Some(size) {
-            session.resize(size);
+            if repaints {
+                session.resize_for_repaint(size);
+            } else {
+                session.resize(size);
+            }
             self.size = Some(size);
         }
     }
@@ -265,7 +269,6 @@ impl GridView {
         show_cursor: bool,
     ) {
         let size = grid_size(rect, fonts);
-        self.fit(session, size);
         if let Some(deadline) = session.flush_sync_timeout() {
             ui.ctx()
                 .request_repaint_after(deadline.saturating_duration_since(Instant::now()));

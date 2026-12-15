@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::Event;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::tty::{Options, Shell};
 use claude_tyme::terminal::session::{GridSize, Session};
 use claude_tyme::terminal::signals::Signal;
@@ -86,4 +88,33 @@ fn close_returns_without_waiting_for_the_child() {
     let start = Instant::now();
     session.close();
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn resize_for_repaint_keeps_the_screen_out_of_history() {
+    let script = "for i in $(seq 0 39); do echo \"older $i\"; done; \
+                  printf 'screen row 0 %060d'; \
+                  for i in $(seq 1 23); do printf '\\nscreen row %s %060d' $i 0; done; \
+                  sleep 5";
+    let mut session = spawn("/bin/sh", &["-c", script]);
+    wait_until(|| screen_text(&session).contains("screen row 23"));
+
+    let history = |session: &Session| {
+        let term = &session.emulator().term;
+        let top = Point::new(Line(-(term.history_size() as i32)), Column(0));
+        term.bounds_to_string(top, Point::new(Line(-1), term.last_column()))
+    };
+    for rows in [24, 30] {
+        session.resize_for_repaint(GridSize {
+            cols: 40,
+            rows,
+            cell_width: 8,
+            cell_height: 16,
+        });
+
+        let history = history(&session);
+        assert!(!history.contains("screen row"), "{history}");
+        assert_eq!(history.matches("older ").count(), 40, "{history}");
+        assert!(screen_text(&session).trim().is_empty());
+    }
 }
