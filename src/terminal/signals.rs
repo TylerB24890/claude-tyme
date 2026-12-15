@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use alacritty_terminal::vte::{Parser, Perform};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -8,6 +10,8 @@ pub enum Signal {
     Submitted,
     /// A Claude Code hook event, with the detail its hook added: the tool waiting for approval, or why a turn failed.
     Claude(ClaudeSignal, String),
+    /// Claude asked to show a file in the editor, at a line counted from 1.
+    Open(PathBuf, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +65,16 @@ impl ClaudeSignal {
 /// A line the plugin's hook wrote to the tab's events FIFO: the event's name, then its detail after a `;`.
 pub fn parse_claude_event(line: &str) -> Option<Signal> {
     let (name, detail) = line.split_once(';').unwrap_or((line, ""));
-    ClaudeSignal::from_name(name).map(|kind| Signal::Claude(kind, detail.to_owned()))
+    match name {
+        "open" => parse_open(detail),
+        _ => ClaudeSignal::from_name(name).map(|kind| Signal::Claude(kind, detail.to_owned())),
+    }
+}
+
+/// The line comes last, so a path holding a `;` still parses.
+fn parse_open(detail: &str) -> Option<Signal> {
+    let (path, line) = detail.rsplit_once(';')?;
+    Some(Signal::Open(PathBuf::from(path), line.parse().ok()?))
 }
 
 /// Finds the shell's marks in the terminal output. A mark must carry the tab's token, so output printed by a program (a file, a web page, a remote shell) can't pass for one.
@@ -176,6 +189,11 @@ mod tests {
                 "tu1;;Bash;echo a;b".into()
             ))
         );
+        assert_eq!(
+            parse_claude_event("open;/a/b;c.rs;12"),
+            Some(Signal::Open("/a/b;c.rs".into(), 12))
+        );
+        assert_eq!(parse_claude_event("open;/a/b.rs"), None);
         assert_eq!(parse_claude_event("nonsense;x"), None);
     }
 }

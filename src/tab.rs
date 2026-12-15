@@ -71,6 +71,8 @@ pub enum TabEvent {
     FilesChanged,
     ToolDone,
     Saved,
+    /// Claude asked to show a file, at a line counted from 1.
+    Open(PathBuf, usize),
 }
 
 pub struct Tab {
@@ -239,6 +241,7 @@ impl Tab {
                     }
                 }
                 Signal::Submitted => self.submit_pending = false,
+                Signal::Open(path, line) => tab_events.push(TabEvent::Open(path.clone(), *line)),
                 Signal::Claude(ClaudeSignal::Permission | ClaudeSignal::Ask, _) => {
                     self.asker.clear();
                 }

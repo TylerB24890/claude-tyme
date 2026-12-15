@@ -190,6 +190,7 @@ impl App {
 
     fn update_tabs(&mut self, ctx: &egui::Context) {
         let mut exited = Vec::new();
+        let mut opened = Vec::new();
         for (id, tab) in &mut self.tabs {
             for event in tab.update(ctx, &self.palette) {
                 match event {
@@ -211,6 +212,7 @@ impl App {
                     TabEvent::ToolDone | TabEvent::Saved if *id == self.active => {
                         self.changes.mark_due()
                     }
+                    TabEvent::Open(path, line) => opened.push((*id, path, line)),
                     TabEvent::Attention if !ctx.input(|i| i.focused) => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                             egui::UserAttentionType::Informational,
@@ -218,6 +220,16 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+        }
+        for (id, path, line) in opened {
+            if self.open_path_in(id, path, false).is_some()
+                && let Some(file) = self
+                    .tabs
+                    .get_mut(&id)
+                    .and_then(|tab| tab.files_mut().shown_mut())
+            {
+                file.go_to(line.saturating_sub(1), 0);
             }
         }
         for id in exited {
