@@ -72,11 +72,18 @@ pub struct DiffRow {
     pub line: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Diff {
     pub text: String,
     pub rows: Vec<DiffRow>,
+    /// The whole file before the change, so removed rows can be highlighted in their full context.
+    pub old: String,
+    /// The whole file after the change, for every other row.
+    pub new: String,
 }
+
+/// Context wide enough that a diff holds every line of both files.
+const WHOLE_FILES: &str = "--unified=100000000";
 
 pub fn list(source: &Source) -> Vec<Change> {
     let mut changes = match source {
@@ -113,6 +120,12 @@ pub fn list(source: &Source) -> Vec<Change> {
 }
 
 pub fn diff(source: &Source, change: &Change) -> Diff {
+    let mut diff = parse_diff(&unified(source, change, &[]));
+    (diff.old, diff.new) = whole_files(&unified(source, change, &[WHOLE_FILES]));
+    diff
+}
+
+fn unified(source: &Source, change: &Change, flags: &[&str]) -> String {
     let empty = Path::new("/dev/null");
     let path = change.path.as_path();
     let output = match source {
@@ -130,40 +143,34 @@ pub fn diff(source: &Source, change: &Change) -> Diff {
                     "--no-ext-diff",
                     "-M",
                     &base,
-                    "--",
                 ];
+                args.extend_from_slice(flags);
+                args.push("--");
                 args.extend(paths.iter().map(AsRef::as_ref));
                 git(work_dir(root, view), &args)
             }
-            _ => git_diff(work_dir(root, view), &[], &[empty, path]),
+            _ => git_diff(work_dir(root, view), flags, &[empty, path]),
         }
         .filter(|out| !out.is_empty())
-        .or_else(|| staged_then_deleted(work_dir(root, view), change)),
+        .or_else(|| staged_then_deleted(work_dir(root, view), change, flags)),
         Source::Session { session_dir, .. } => {
             let (before, after) = session_pair(session_dir, change);
-            git_diff(session_dir, &[], &[&before, &after])
+            git_diff(session_dir, flags, &[&before, &after])
         }
     };
-    parse_diff(&String::from_utf8_lossy(&output.unwrap_or_default()))
+    String::from_utf8_lossy(&output.unwrap_or_default()).into_owned()
 }
 
 /// A file added to the index and then deleted from disk exists only in the index, so it is shown against the index.
-fn staged_then_deleted(root: &Path, change: &Change) -> Option<Vec<u8>> {
+fn staged_then_deleted(root: &Path, change: &Change, flags: &[&str]) -> Option<Vec<u8>> {
     if change.status != Status::Deleted {
         return None;
     }
     let path = change.path.to_string_lossy();
-    git(
-        root,
-        &[
-            "--literal-pathspecs",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--",
-            &path,
-        ],
-    )
+    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff"];
+    args.extend_from_slice(flags);
+    args.extend(["--", &path]);
+    git(root, &args)
 }
 
 /// Local branch names, the most recently committed first; empty outside a repo.
@@ -383,6 +390,7 @@ pub fn parse_diff(unified: &str) -> Diff {
                 kind: LineKind::Context,
                 line: None,
             }],
+            ..Diff::default()
         };
     }
     let mut lines = Vec::new();
@@ -417,7 +425,26 @@ pub fn parse_diff(unified: &str) -> Diff {
     Diff {
         text: lines.join("\n"),
         rows,
+        ..Diff::default()
     }
+}
+
+/// Both sides of a diff made with `WHOLE_FILES`, which are the whole files.
+fn whole_files(unified: &str) -> (String, String) {
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    let body = unified.lines().skip_while(|line| !line.starts_with("@@"));
+    for line in body.skip(1) {
+        if let Some(rest) = line.strip_prefix('-') {
+            old.push(rest);
+        } else if let Some(rest) = line.strip_prefix('+') {
+            new.push(rest);
+        } else if !line.starts_with('\\') {
+            let rest = line.strip_prefix(' ').unwrap_or(line);
+            old.push(rest);
+            new.push(rest);
+        }
+    }
+    (old.join("\n"), new.join("\n"))
 }
 
 /// The first old and new line numbers from a hunk header such as `@@ -10,3 +12,4 @@`.
@@ -748,11 +775,11 @@ mod tests {
     fn git_diff_reads_glob_characters_literally() {
         let root = fixture();
         git(&root, &["init", "-q"]);
-        fs::write(root.join("[id].tsx"), "a\n").unwrap();
+        fs::write(root.join("[id].tsx"), "a\n1\n2\n3\n4\n").unwrap();
         fs::write(root.join("i.tsx"), "b\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "first"]);
-        fs::write(root.join("[id].tsx"), "A\n").unwrap();
+        fs::write(root.join("[id].tsx"), "A\n1\n2\n3\n4\n").unwrap();
         fs::write(root.join("i.tsx"), "B\n").unwrap();
         let source = Source::Git {
             root: root.to_path_buf(),
@@ -762,7 +789,10 @@ mod tests {
             .into_iter()
             .find(|change| change.label == "[id].tsx")
             .unwrap();
-        assert_eq!(diff(&source, &change).text, "@@ -1 +1 @@\na\nA");
+        let diff = diff(&source, &change);
+        assert_eq!(diff.text, "@@ -1,4 +1,4 @@\na\nA\n1\n2\n3");
+        assert_eq!(diff.old, "a\n1\n2\n3\n4");
+        assert_eq!(diff.new, "A\n1\n2\n3\n4");
     }
 
     #[test]

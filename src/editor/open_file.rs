@@ -145,6 +145,7 @@ impl OpenFile {
         OpenFile {
             lint_due: false,
             preview: true,
+            syntax: Syntax::for_diff(&path, &diff),
             diff: Some(diff.rows),
             ..OpenFile::new(path, label, diff.text)
         }
@@ -675,6 +676,7 @@ mod tests {
                 };
                 text.lines().count()
             ],
+            ..Diff::default()
         }
     }
 

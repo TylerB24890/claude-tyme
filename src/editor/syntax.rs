@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ropey::Rope;
@@ -8,6 +9,7 @@ use tree_sitter_highlight::{HighlightEvent, Highlighter};
 use super::document::Applied;
 use super::grammar::{Grammar, STYLES};
 use crate::background::in_background;
+use crate::changes::{Diff, LineKind};
 
 /// A run of bytes drawn in one style, where the style is an index into `grammar::STYLES`.
 #[derive(Clone, PartialEq, Debug)]
@@ -29,6 +31,8 @@ pub struct Syntax {
     spans: Vec<Span>,
     job: Option<Job>,
     shown: Option<u64>,
+    /// A diff view's rows are cut out of two files, so they are colored from those whole files: a hunk on its own can start inside a comment, or after PHP's `<?php`.
+    diff: Option<Arc<Diff>>,
 }
 
 impl Syntax {
@@ -38,6 +42,14 @@ impl Syntax {
             spans: Vec::new(),
             job: None,
             shown: None,
+            diff: None,
+        }
+    }
+
+    pub fn for_diff(file: &Path, diff: &Diff) -> Syntax {
+        Syntax {
+            diff: Some(Arc::new(diff.clone())),
+            ..Syntax::for_file(file)
         }
     }
 
@@ -71,11 +83,15 @@ impl Syntax {
             return;
         }
         let snapshot = rope.clone();
+        let diff = self.diff.clone();
         self.job = Some(Job {
             revision,
             edits: Vec::new(),
             spans: in_background(move || {
-                let spans = highlight(grammar, &snapshot.to_string());
+                let spans = match diff {
+                    Some(diff) => diff_spans(grammar, &diff),
+                    None => highlight(grammar, &snapshot.to_string()),
+                };
                 wake();
                 spans
             }),
@@ -134,6 +150,46 @@ pub fn highlight(grammar: &'static Grammar, source: &str) -> Vec<Span> {
             }
             Err(_) => break,
         }
+    }
+    spans
+}
+
+/// Each row takes the spans of its line in the old file when it was removed, else in the new file. A row that doesn't match its line gets none.
+fn diff_spans(grammar: &'static Grammar, diff: &Diff) -> Vec<Span> {
+    let files = [&diff.old, &diff.new].map(|text| {
+        let lines: Vec<Range<usize>> = text
+            .split('\n')
+            .scan(0, |start, line| {
+                let range = *start..*start + line.len();
+                *start = range.end + 1;
+                Some(range)
+            })
+            .collect();
+        (text.as_str(), lines, highlight(grammar, text))
+    });
+
+    let mut spans = Vec::new();
+    let mut row_start = 0;
+    for (row, text) in diff.rows.iter().zip(diff.text.split('\n')) {
+        let (source, lines, file_spans) = &files[usize::from(row.kind != LineKind::Removed)];
+        let line = row
+            .line
+            .and_then(|line| lines.get(line.checked_sub(1)?))
+            .filter(|line| &source[(*line).clone()] == text);
+
+        if let Some(line) = line {
+            let first = file_spans.partition_point(|span| span.range.end <= line.start);
+            let on_line = file_spans[first..]
+                .iter()
+                .take_while(|span| span.range.start < line.end);
+            spans.extend(on_line.map(|span| Span {
+                range: span.range.start.max(line.start) - line.start + row_start
+                    ..span.range.end.min(line.end) - line.start + row_start,
+                style: span.style,
+            }));
+        }
+
+        row_start += text.len() + 1;
     }
     spans
 }
@@ -205,6 +261,30 @@ mod tests {
 
         let markdown = styled("a.md", "# Title\n\n```js\nconst a = 1;\n```\n");
         assert_eq!(style_of(&markdown, "const"), Some("keyword"));
+    }
+
+    #[test]
+    fn a_diff_row_is_colored_from_its_whole_file() {
+        let mut diff =
+            crate::changes::parse_diff("@@ -3,2 +3,2 @@\n-echo 'old';\n+return 1;\n $a = 1;\n");
+        assert_eq!(style_of(&styled("a.php", &diff.text), "return"), None);
+
+        diff.old = "<?php\n\necho 'old';\n$a = 1;".into();
+        diff.new = "<?php\n\nreturn 1;\n$a = 1;".into();
+        let grammar = Grammar::for_file(Path::new("a.php")).unwrap();
+        let spans: Vec<_> = diff_spans(grammar, &diff)
+            .into_iter()
+            .map(|span| {
+                (
+                    diff.text[span.range].to_owned(),
+                    STYLES[span.style as usize],
+                )
+            })
+            .collect();
+        assert_eq!(style_of(&spans, "echo"), Some("keyword"));
+        assert_eq!(style_of(&spans, "'old'"), Some("string"));
+        assert_eq!(style_of(&spans, "return"), Some("keyword"));
+        assert_eq!(style_of(&spans, "1"), Some("number"));
     }
 
     #[test]
