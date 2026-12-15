@@ -36,6 +36,8 @@ pub enum ClaudeSignal {
     Denied,
     /// Claude refreshed its status line, saved to the session folder.
     Status,
+    /// Claude's suggested next prompt, sent by the mod.
+    Suggest,
 }
 
 impl ClaudeSignal {
@@ -57,6 +59,7 @@ impl ClaudeSignal {
             "asked" => Some(ClaudeSignal::Asked),
             "denied" => Some(ClaudeSignal::Denied),
             "status" => Some(ClaudeSignal::Status),
+            "suggest" => Some(ClaudeSignal::Suggest),
             _ => None,
         }
     }
@@ -194,6 +197,13 @@ mod tests {
             Some(Signal::Open("/a/b;c.rs".into(), 12))
         );
         assert_eq!(parse_claude_event("open;/a/b.rs"), None);
+        assert_eq!(
+            parse_claude_event("suggest;run the tests; then commit"),
+            Some(Signal::Claude(
+                ClaudeSignal::Suggest,
+                "run the tests; then commit".into()
+            ))
+        );
         assert_eq!(parse_claude_event("nonsense;x"), None);
     }
 }

@@ -14,11 +14,35 @@ pub const SUBMIT_KEY: &[u8] = b"\x1b[9999~";
 const ZSHENV: &str = include_str!("../shell/zshenv");
 const INTEGRATION: &str = include_str!("../shell/integration.zsh");
 const STATUS: &str = include_str!("../shell/status.sh");
+const MOD_FILES: [(&str, &str); 6] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("../claude-mod/.claude-plugin/plugin.json"),
+    ),
+    (
+        "hooks/hooks.json",
+        include_str!("../claude-mod/hooks/hooks.json"),
+    ),
+    (
+        "hooks/register.ts",
+        include_str!("../claude-mod/hooks/register.ts"),
+    ),
+    (
+        "hooks/suggest.ts",
+        include_str!("../claude-mod/hooks/suggest.ts"),
+    ),
+    (
+        "hooks/editor.ts",
+        include_str!("../claude-mod/hooks/editor.ts"),
+    ),
+    ("hooks/send.ts", include_str!("../claude-mod/hooks/send.ts")),
+];
 
 static SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 pub struct ShellPaths {
     pub zsh_dir: PathBuf,
+    pub mod_dir: PathBuf,
     pub session_dir: PathBuf,
     /// The secret the shell's marks in the terminal output carry, so printed output can't fake them.
     pub token: String,
@@ -45,8 +69,16 @@ pub fn install(base: &Path) -> io::Result<ShellPaths> {
     write_atomic(&status, STATUS)?;
     fs::set_permissions(&status, fs::Permissions::from_mode(0o755))?;
 
+    let mod_dir = base.join("mod");
+    fs::create_dir_all(mod_dir.join(".claude-plugin"))?;
+    fs::create_dir_all(mod_dir.join("hooks"))?;
+    for (name, contents) in MOD_FILES {
+        write_atomic(&mod_dir.join(name), contents)?;
+    }
+
     let paths = ShellPaths {
         zsh_dir,
+        mod_dir,
         session_dir: create_session_dir(&std::env::temp_dir())?,
         token: random_token(),
     };
@@ -132,6 +164,12 @@ pub fn tty_options(
     if let Some(zdotdir) = parent_env.get("ZDOTDIR") {
         env.insert("CLAUDE_TYME_USER_ZDOTDIR".to_owned(), zdotdir.clone());
     }
+    let mod_dir = paths.mod_dir.display().to_string();
+    let plugin_dirs = match parent_env.get("CLAUDE_CODE_PLUGIN_DIRS") {
+        Some(dirs) if !dirs.is_empty() => format!("{dirs}:{mod_dir}"),
+        _ => mod_dir,
+    };
+    env.insert("CLAUDE_CODE_PLUGIN_DIRS".to_owned(), plugin_dirs);
     if !parent_env.contains_key("LANG") && !parent_env.contains_key("LC_ALL") {
         env.insert("LANG".to_owned(), "en_US.UTF-8".to_owned());
     }
@@ -164,6 +202,7 @@ mod tests {
     fn paths() -> ShellPaths {
         ShellPaths {
             zsh_dir: "/z".into(),
+            mod_dir: "/m".into(),
             session_dir: "/s".into(),
             token: "t".into(),
         }
@@ -195,6 +234,7 @@ mod tests {
         assert!(dir.is_dir());
         assert!(fs::metadata(paths.events()).unwrap().file_type().is_fifo());
         assert_eq!(paths.token.len(), 32);
+        assert!(support.join("mod/hooks/register.ts").is_file());
         drop(paths);
         assert!(!dir.exists());
     }
@@ -222,5 +262,17 @@ mod tests {
             Some("/x")
         );
         assert_eq!(env_with(&[]).get("CLAUDE_TYME_USER_ZDOTDIR"), None);
+        assert_eq!(
+            env_with(&[])
+                .get("CLAUDE_CODE_PLUGIN_DIRS")
+                .map(String::as_str),
+            Some("/m")
+        );
+        assert_eq!(
+            env_with(&[("CLAUDE_CODE_PLUGIN_DIRS", "/a:/b")])
+                .get("CLAUDE_CODE_PLUGIN_DIRS")
+                .map(String::as_str),
+            Some("/a:/b:/m")
+        );
     }
 }

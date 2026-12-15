@@ -102,6 +102,7 @@ pub struct Tab {
     shell_history_load: Receiver<Vec<String>>,
     claude_history_load: Receiver<Vec<String>>,
     recalled: Option<String>,
+    claude_suggestion: Option<String>,
     last_prompt: String,
     prompt_restored: bool,
     held: Vec<egui::Event>,
@@ -166,6 +167,7 @@ impl Tab {
             }),
             claude_history_load: mpsc::channel().1,
             recalled: None,
+            claude_suggestion: None,
             last_prompt: String::new(),
             prompt_restored: false,
             held: Vec::new(),
@@ -245,6 +247,10 @@ impl Tab {
                 Signal::Claude(ClaudeSignal::Permission | ClaudeSignal::Ask, _) => {
                     self.asker.clear();
                 }
+                Signal::Claude(ClaudeSignal::PromptSubmit, _) => self.claude_suggestion = None,
+                Signal::Claude(ClaudeSignal::Suggest, text) => {
+                    self.claude_suggestion = Some(text.clone()).filter(|text| !text.is_empty());
+                }
                 Signal::Claude(ClaudeSignal::Asked, detail) => {
                     self.asker = detail.split(';').nth(1).unwrap_or_default().to_owned();
                 }
@@ -297,6 +303,7 @@ impl Tab {
             self.shell_history.reset();
             self.claude_history.reset();
             self.recalled = None;
+            self.claude_suggestion = None;
         }
         if !was_claude && is_claude {
             self.load_claude_history();
@@ -335,6 +342,9 @@ impl Tab {
         if self.pane_focused() {
             self.mode = ctx.input_mut(|i| route_toggles(&mut i.events, self.mode));
             return;
+        }
+        if !self.input.text().is_empty() {
+            self.claude_suggestion = None;
         }
         if self
             .recalled
@@ -690,6 +700,7 @@ impl Tab {
             self.write_input(claude_clear_input(self.last_prompt.lines().count().max(1)));
         }
         self.write_input(claude_submit(&text));
+        self.claude_suggestion = None;
         self.last_prompt.clone_from(&text);
         self.history_mut().push(text);
     }
@@ -746,6 +757,10 @@ impl Tab {
             || self.input.cursor(ctx) != Some(text.chars().count())
         {
             return None;
+        }
+        if text.is_empty() {
+            let at_prompt = self.mode == Mode::Claude(ClaudeBox::Visible) && !self.busy();
+            return self.claude_suggestion.clone().filter(|_| at_prompt);
         }
         if !self.mode.is_claude()
             && let Some(rest) = branch_suggestion(text, &self.branches)

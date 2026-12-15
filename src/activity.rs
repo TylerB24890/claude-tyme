@@ -63,7 +63,8 @@ pub fn note(signal: &Signal) -> Option<Option<String>> {
         | ClaudeSignal::ToolStart
         | ClaudeSignal::Asked
         | ClaudeSignal::Denied
-        | ClaudeSignal::Status => return None,
+        | ClaudeSignal::Status
+        | ClaudeSignal::Suggest => return None,
         _ => None,
     })
 }

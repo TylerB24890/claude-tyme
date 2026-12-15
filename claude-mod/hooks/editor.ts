@@ -1,4 +1,5 @@
-import type { EngineInterface, On } from 'claude-code'
+import type { On } from 'claude-code'
+import { eventsFifo, send } from './send'
 
 const TOOL = 'show_in_editor'
 
@@ -42,23 +43,11 @@ export function registerEditor(on: On) {
       return { deny: `No file at ${String(e.path)}.` }
     }
 
-    const sent = await $.process.run(['/bin/sh', '-c', 'printf "%s\\n" "$1" 1<>"$2"', 'sh', `open;${stat.realPath};${line}`, events])
+    const sent = await send($, events, `open;${stat.realPath};${line}`)
     if (sent.exitCode !== 0) {
       return { deny: `The editor did not get the file: ${sent.stderr.trim()}` }
     }
 
     return { result: `Showing ${stat.realPath} at line ${line} in the editor.` }
   })
-}
-
-async function eventsFifo($: EngineInterface): Promise<string | undefined> {
-  const isTyme = (await $.env.get('CLAUDE_TYME')) !== undefined
-  const dir = await $.env.get('CLAUDE_TYME_DIR')
-  if (!isTyme || dir === undefined) {
-    return undefined
-  }
-
-  const events = `${dir}/claude-events`
-  const stat = await $.fs.stat(events).catch(() => undefined)
-  return stat?.kind === 'other' ? events : undefined
 }

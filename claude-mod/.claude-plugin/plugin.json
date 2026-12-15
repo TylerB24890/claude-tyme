@@ -1,4 +1,9 @@
 {
   "name": "claude-tyme-mod",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "description": "Tells Claude Tyme what Claude suggests next, and lets Claude show code in the editor.",
+  "author": {
+    "name": "Tyler Bailey",
+    "email": "tylerb.media@gmail.com"
+  }
 }
