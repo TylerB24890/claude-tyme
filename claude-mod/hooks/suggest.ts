@@ -1,15 +1,16 @@
 import type { On } from 'claude-code'
 import { eventsFifo, oneLine, send } from './send'
 
+/** Inside Claude Tyme the suggestion shows in the app's own input box, so Claude's box doesn't show it too. */
 export const suggest = (on: On) => {
   on('prompt.suggest', async ($, e, next) => {
-    const shown = await next(e)
-
     const events = await eventsFifo($)
-    if (events !== undefined) {
-      await send($, events, `suggest;${oneLine(e.text)}`)
+    if (events === undefined) {
+      return next(e)
     }
 
-    return shown
+    await send($, events, `suggest;${oneLine(e.text)}`)
+
+    return { isShown: false }
   })
 }
