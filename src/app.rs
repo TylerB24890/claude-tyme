@@ -15,6 +15,7 @@ use crate::keep_awake::KeepAwake;
 use crate::language_servers::LanguageServers;
 use crate::layout::{Layout, Place, TabId};
 use crate::menu::AppMenu;
+use crate::open_documents;
 use crate::render::changes_panel::{ChangesPanel, Picked};
 use crate::render::command_palette::{Chosen, CommandPalette};
 use crate::render::file_tree::{self, Naming, Target, TreeAction};
@@ -1273,6 +1274,9 @@ impl eframe::App for App {
             .set_in_repo(self.tabs.get(&self.active).is_some_and(Tab::in_repo));
         for found in self.menu.shortcuts() {
             self.apply_shortcut(&ctx, self.active, found);
+        }
+        for path in open_documents::take(&ctx) {
+            self.open_path(path, false);
         }
         self.update_tabs(&ctx);
         self.keep_awake.set(self.tabs.values().any(Tab::busy));

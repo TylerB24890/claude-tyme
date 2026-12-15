@@ -1,7 +1,9 @@
 use claude_tyme::app::{APP_NAME, App};
+use claude_tyme::open_documents;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    open_documents::listen();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)

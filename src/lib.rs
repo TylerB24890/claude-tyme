@@ -11,6 +11,7 @@ pub mod keep_awake;
 pub mod language_servers;
 pub mod layout;
 pub mod menu;
+pub mod open_documents;
 pub mod pane;
 pub mod project_files;
 pub mod render;
