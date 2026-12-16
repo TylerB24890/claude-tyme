@@ -71,9 +71,10 @@ impl InputBox {
         layouter: Option<Layouter<'_>>,
         ghost: Option<&str>,
     ) {
-        let hint = match kind {
-            BoxKind::Shell => "Type a command",
-            BoxKind::Claude => "Message Claude",
+        let hint = match (kind, ghost) {
+            (_, Some(_)) => "",
+            (BoxKind::Shell, None) => "Type a command",
+            (BoxKind::Claude, None) => "Message Claude",
         };
         if kind == BoxKind::Shell && ui.memory(|m| m.has_focus(self.id)) {
             self.auto_pair(ui.ctx());
