@@ -4,6 +4,8 @@ use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
 const MENLO: &str = "/System/Library/Fonts/Menlo.ttc";
 const SF: &str = "/System/Library/Fonts/SFNS.ttf";
+const SF_ITALIC_FILE: &str = "/System/Library/Fonts/SFNSItalic.ttf";
+pub const SF_ITALIC: &str = "sf-italic";
 const FACES: [(&str, u32); 4] = [
     ("menlo", 0),
     ("menlo-bold", 1),
@@ -38,6 +40,16 @@ pub fn install(ctx: &egui::Context) {
             family.insert(0, "sf".to_owned());
         }
     }
+    let mut italic = fonts.families[&FontFamily::Proportional].clone();
+    if let Ok(bytes) = std::fs::read(SF_ITALIC_FILE) {
+        fonts
+            .font_data
+            .insert(SF_ITALIC.to_owned(), Arc::new(FontData::from_owned(bytes)));
+        italic.insert(0, SF_ITALIC.to_owned());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name(SF_ITALIC.into()), italic);
     ctx.set_fonts(fonts);
 }
 

@@ -6,7 +6,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui_commonmark::CommonMarkCache;
 use ropey::Rope;
 
 use crate::background::in_background;
@@ -20,6 +19,7 @@ use crate::editor::review;
 use crate::language_servers::protocol::FileEdits;
 use crate::layout::TabId;
 use crate::render::file_pane::{self, Header, PaneAction};
+use crate::render::markdown::Preview;
 use crate::render::theme::{self, ACCENT, BACKGROUND, CODE, ERROR, STATUS_COLOR};
 use crate::trust::Trust;
 
@@ -70,7 +70,7 @@ pub struct Pane {
     pub focused: bool,
     /// Shown in its own window instead of beside the terminal.
     pub popped_out: bool,
-    markdown: Option<CommonMarkCache>,
+    markdown: Preview,
     merges: usize,
     claude_merges: Vec<ClaudeMerge>,
     formats: Vec<Format>,
@@ -127,7 +127,7 @@ impl Pane {
             ui,
             id,
             file,
-            self.markdown.get_or_insert_default(),
+            &mut self.markdown,
             font,
             self.focused && !self.reviewing,
             Header {

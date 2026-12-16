@@ -104,6 +104,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> std::io::Result<App> {
         fonts::install(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
 
         let home = std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?;
         let size = GridSize {

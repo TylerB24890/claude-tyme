@@ -2,13 +2,13 @@ use eframe::egui::{
     self, Align, Button, EventFilter, FontId, Key, Label, Layout, RichText, ScrollArea, Sense,
     TextEdit,
 };
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::editor::diagnostics::{self, Diagnostic, Severity};
 use crate::editor::document::{Selection, char_index};
 use crate::editor::open_file::{Notice, OpenFile, ViewMode, is_markdown};
 use crate::layout::TabId;
 use crate::render::editor_view::{self, comment_field_id, find_field_id};
+use crate::render::markdown::Preview;
 use crate::render::theme::{ERROR, STATUS_COLOR, WARNING};
 
 const HOLD_FOCUS: EventFilter = EventFilter {
@@ -42,7 +42,7 @@ pub fn show(
     ui: &mut egui::Ui,
     tab: TabId,
     file: &mut OpenFile,
-    cache: &mut CommonMarkCache,
+    preview: &mut Preview,
     font: FontId,
     focused: bool,
     header: Header,
@@ -93,7 +93,8 @@ pub fn show(
             ScrollArea::vertical()
                 .id_salt((id, "preview"))
                 .show(ui, |ui| {
-                    CommonMarkViewer::new().show(ui, cache, file.text());
+                    let dir = file.path.parent().unwrap_or(&file.path).to_path_buf();
+                    preview.show(ui, file.text(), &dir);
                 });
             ui.interact(rect, id, Sense::focusable_noninteractive())
         }
@@ -330,14 +331,13 @@ mod tests {
             events,
             ..Default::default()
         };
-        let mut cache = None;
+        let mut preview = Preview::default();
         let mut output = ctx.run_ui(input, |ui| {
-            let cache = cache.get_or_insert_with(CommonMarkCache::default);
             show(
                 ui,
                 TabId(1),
                 file,
-                cache,
+                &mut preview,
                 FontId::monospace(13.0),
                 true,
                 Header {
