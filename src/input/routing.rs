@@ -57,6 +57,7 @@ pub enum Shortcut {
     QuickFix,
     FormatDocument,
     TogglePopOut,
+    FocusPopOut,
 }
 
 pub struct Frame {

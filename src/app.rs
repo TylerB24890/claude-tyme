@@ -336,6 +336,11 @@ impl App {
                     tab.set_popped_out(!tab.popped_out());
                 }
             }
+            Shortcut::FocusPopOut => {
+                if self.tabs.get(&target).is_some_and(Tab::popped_out) {
+                    ctx.send_viewport_cmd_to(popout_viewport(target), egui::ViewportCommand::Focus);
+                }
+            }
             Shortcut::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -1148,11 +1153,9 @@ impl App {
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("{name} — {APP_NAME}"))
                 .with_inner_size([900.0, 800.0]);
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of(("popout", id.0)),
-                builder,
-                |ui, _| self.show_popout(ui, id, fonts),
-            );
+            ctx.show_viewport_immediate(popout_viewport(id), builder, |ui, _| {
+                self.show_popout(ui, id, fonts)
+            });
         }
     }
 
@@ -1240,6 +1243,10 @@ fn pressed_in(ctx: &egui::Context, rect: egui::Rect) -> bool {
                 .press_origin()
                 .is_some_and(|pos| rect.contains(pos))
     })
+}
+
+fn popout_viewport(id: TabId) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("popout", id.0))
 }
 
 fn name_of(path: &Path) -> String {

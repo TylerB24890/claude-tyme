@@ -47,6 +47,7 @@ impl AppMenu {
         );
         let toggle_servers = MenuItem::new(label(Shortcut::ToggleServers), true, None);
         let toggle_pop_out = MenuItem::new(label(Shortcut::TogglePopOut), true, None);
+        let focus_pop_out = MenuItem::new(label(Shortcut::FocusPopOut), true, None);
         let quit = MenuItem::new(
             format!("Quit {APP_NAME}"),
             true,
@@ -77,6 +78,7 @@ impl AppMenu {
                 &toggle_session,
                 &toggle_servers,
                 &toggle_pop_out,
+                &focus_pop_out,
             ],
         )?;
         let window_menu = Submenu::with_items(
@@ -109,6 +111,7 @@ impl AppMenu {
                 (toggle_session.id().clone(), Shortcut::ToggleSession),
                 (toggle_servers.id().clone(), Shortcut::ToggleServers),
                 (toggle_pop_out.id().clone(), Shortcut::TogglePopOut),
+                (focus_pop_out.id().clone(), Shortcut::FocusPopOut),
                 (quit.id().clone(), Shortcut::Quit),
             ],
             new_worktree_tab,
