@@ -7,7 +7,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::changes::Source;
 use crate::editor::file_ops;
-use crate::editor::open_file::open_error_text;
+use crate::editor::open_file::{OpenFiles, open_error_text};
 use crate::editor::tree::FileTree;
 use crate::input::completion;
 use crate::input::routing::{Shortcut, shortcut};
@@ -69,6 +69,7 @@ enum OpenIn {
 pub enum Closing {
     Tab(TabId),
     File(TabId, usize),
+    PopOut(TabId),
     Quit,
 }
 
@@ -483,6 +484,7 @@ impl App {
     fn closing_message(&self, closing: Closing) -> &'static str {
         match closing {
             Closing::File(..) => "Close this file? Unsaved changes will be lost.",
+            Closing::PopOut(_) => "Close this editor? Unsaved changes will be lost.",
             Closing::Quit => "Quit? Unsaved file changes will be lost.",
             Closing::Tab(id) if self.tabs.get(&id).is_some_and(|tab| tab.mode().idle()) => {
                 "Close this tab? Unsaved file changes will be lost."
@@ -522,6 +524,11 @@ impl App {
                         tab.files_mut().close(index);
                     }
                 }
+                Closing::PopOut(id) => {
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        *tab.files_mut() = OpenFiles::default();
+                    }
+                }
             }
         } else if cancel || response.should_close() {
             self.closing = None;
@@ -537,7 +544,8 @@ impl App {
     }
 
     fn close_tab(&mut self, ctx: &egui::Context, id: TabId) {
-        if matches!(self.closing, Some(Closing::Tab(t) | Closing::File(t, _)) if t == id) {
+        if matches!(self.closing, Some(Closing::Tab(t) | Closing::File(t, _) | Closing::PopOut(t)) if t == id)
+        {
             self.closing = None;
         }
         let next = self.layout.next_after_close(id);
@@ -1159,13 +1167,20 @@ impl App {
         }
     }
 
-    /// The window's keys and focus belong to its tab. Closing the window, or the tab's last file, docks the editor again.
+    /// The window's keys and focus belong to its tab. Closing the window closes its files, and the window goes once the tab has none.
     fn show_popout(&mut self, ui: &mut egui::Ui, id: TabId, fonts: &TermFonts) {
         let ctx = ui.ctx().clone();
         let Some(tab) = self.tabs.get_mut(&id) else {
             return;
         };
-        if ctx.input(|i| i.viewport().close_requested()) || tab.files().files.is_empty() {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if tab.files().has_unsaved() {
+                self.closing.get_or_insert(Closing::PopOut(id));
+            } else {
+                *tab.files_mut() = OpenFiles::default();
+            }
+        }
+        if tab.files().files.is_empty() {
             tab.set_popped_out(false);
             return;
         }
